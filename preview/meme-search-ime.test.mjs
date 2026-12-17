@@ -28,7 +28,7 @@ try {
   await page.waitForFunction(()=>typeof voxfixReset==='function');
   assert.equal(queries.length,0,'Typing must not preload network search');
   const key=action=>page.locator(`#keyboard [data-action="${action}"]`).first();
-  await key('emoji').click();
+  await page.locator('#quick-pages [data-value="emoji"]').evaluate(button=>button.click());
   assert.equal(await page.locator('.meme-categories,.meme-tags').count(),0);
   assert.equal(queries.length,0);
   await page.getByRole('searchbox',{name:'搜索表情包',exact:true}).focus();
@@ -76,7 +76,7 @@ try {
       await route.fulfill({contentType,body:bytes});
     });
   }
-  await page.setViewportSize({width:393,height:351});await page.evaluate(()=>voxfixReset());await key('emoji').click();
+  await page.setViewportSize({width:393,height:351});await page.evaluate(()=>voxfixReset());await page.locator('#quick-pages [data-value="emoji"]').evaluate(button=>button.click());
   await page.getByRole('searchbox',{name:'搜索表情包'}).focus();await page.setViewportSize({width:393,height:550});
   await page.getByRole('searchbox',{name:'搜索表情包'}).fill('熊大');await page.locator('.meme-grid button').first().waitFor();
   await page.waitForFunction(()=>[...document.querySelectorAll('.meme-grid img')].slice(0,5).every(image=>image.complete&&image.naturalWidth>0));

@@ -51,15 +51,15 @@ try{
     assert.deepEqual(saved.toolbar,['night','clipboard','menu'],'恢复后的顺序没有写回本地设置');
   });
   await check('运行中推送镜像：layout 与 keyboard 都必须应用，而不是只合并 snippets',null,async({page,order,stored})=>{
-    assert.deepEqual(await order(),['menu','layouts','night','clipboard','emoji','hide'],'初始顺序应为默认值');
+    assert.deepEqual(await order(),['menu','layouts','night','clipboard','hide'],'初始顺序应为默认值');
     await page.evaluate(()=>globalThis.voxfixApplyPendingMirror(JSON.stringify({
       layout:{toolbar:['emoji','hide','menu']},
       keyboard:{layout:'9',language:'en',night:true}
     })));
-    assert.deepEqual(await order(),['emoji','hide','menu'],'运行中恢复的工具栏顺序没有应用');
+    assert.deepEqual(await order(),['hide','menu'],'运行中恢复的工具栏顺序没有应用（旧备份里的表情图标应被丢弃）');
     assert.equal(await page.locator('#keyboard .t9-grid').count(),1,'运行中恢复的 9 键布局没有应用');
     const saved=await stored();
-    assert.deepEqual(saved.toolbar,['emoji','hide','menu'],'运行中恢复的顺序没有写回本地设置');
+    assert.deepEqual(saved.toolbar,['hide','menu'],'运行中恢复的顺序没有写回本地设置');
   });
   await check('坏布局不改动当前键盘',null,async({page,order,stored})=>{
     const before=await order(),beforeSaved=await stored();

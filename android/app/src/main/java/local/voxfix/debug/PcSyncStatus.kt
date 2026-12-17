@@ -17,6 +17,7 @@ data class PcSyncStatus(
     val transportLabel: String
         get() = when (transport) {
             "usb" -> "USB"
+            "wired" -> "有线网络"
             "wifi" -> "Wi-Fi"
             else -> "—"
         }
@@ -30,11 +31,37 @@ data class PcSyncStatus(
             else -> "${ageMs / 60_000} 分钟前"
         }
 
+    /** 传输方式后缀；未知时省略，避免把空值显示成「Wi-Fi」。 */
+    private val transportSuffix: String
+        get() = if (transportLabel == "—") "" else " · $transportLabel"
+
+    /**
+     * 设置页胶囊与电脑同步页状态胶囊共用的一句状态：接收关闭优先于连接状态，
+     * 连接时把传输方式并进来，页面里不再单独重复一行「连接方式」。
+     */
+    fun summaryLabel(receiving: Boolean): String = when {
+        !receiving -> "已关闭接收"
+        connected -> "已连接$transportSuffix"
+        else -> "未连接"
+    }
+
+    /** 弧柄展开面板底部的一行状态；开关关闭时明确说「已关闭接收」，不让人误以为同步还在收。 */
+    fun companionLabel(receiving: Boolean): String = when {
+        !connected -> "电脑未连"
+        !receiving -> "电脑已连 · 已关闭接收"
+        clipboardReady -> "电脑已连$transportSuffix"
+        else -> "电脑已连$transportSuffix · 剪贴板未启"
+    }
+
     companion object {
         const val TIMEOUT_MS = 15_000L
+        /** 同一条「电脑同步已连接」提示的最短间隔：无线 adb 抖动重连不反复弹。 */
+        const val NOTICE_COOLDOWN_MS = 120_000L
 
         fun of(now: Long, beat: Long, transport: String, clip: String, addresses: String): PcSyncStatus {
-            val age = if (beat <= 0L) -1L else (now - beat).coerceAtLeast(0L)
+            // 重启后 elapsedRealtime 归零，持久化的旧心跳会大于当前 now：不能当成「刚刚」，
+            // 否则页面会一直显示已连接，首次心跳也弹不出连接提示。
+            val age = if (beat <= 0L || now < beat) -1L else now - beat
             return PcSyncStatus(
                 connected = age in 0L..TIMEOUT_MS,
                 transport = transport.trim().lowercase(),
@@ -42,6 +69,24 @@ data class PcSyncStatus(
                 addresses = addresses.trim(),
                 ageMs = age
             )
+        }
+
+        /**
+         * 是否弹「电脑同步已连接」提示：只在从断开变为已连接时弹一次；
+         * 开关关闭不弹；冷却时间内（[NOTICE_COOLDOWN_MS]，按墙上时钟，跨重启可用）不重复弹。
+         * 已连接状态下的 USB ↔ Wi-Fi 切换不再重复弹提示，连接方式以状态页/弧柄为准。
+         */
+        fun shouldAnnounce(
+            now: Long,
+            previousBeat: Long,
+            enabled: Boolean,
+            lastNoticeWall: Long,
+            nowWall: Long
+        ): Boolean {
+            if (!enabled) return false
+            if (of(now, previousBeat, "", "", "").connected) return false
+            if (lastNoticeWall <= 0L || nowWall < lastNoticeWall) return true
+            return nowWall - lastNoticeWall >= NOTICE_COOLDOWN_MS
         }
     }
 }

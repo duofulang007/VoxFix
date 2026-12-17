@@ -1,5 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- 按键震动：amplitude 无级强度需要 vibrate 权限；performHapticFeedback 不需要，但无法调强弱。 -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- 弧柄上的无线调试开关：系统无公开 API，只能写 Settings.Global.adb_wifi_enabled；
          本权限为 signature|privileged|development，只能用 adb shell pm grant 一次性授予。 -->
@@ -43,6 +45,7 @@
             <intent-filter>
                 <action android:name="local.voxfix.debug.IMPORT_TEXT" />
                 <action android:name="local.voxfix.debug.IMPORT_IMAGE" />
+                <action android:name="local.voxfix.debug.INPUT_TEXT" />
                 <action android:name="local.voxfix.debug.PC_INFO" />
                 <action android:name="local.voxfix.debug.PC_STATE" />
             </intent-filter>

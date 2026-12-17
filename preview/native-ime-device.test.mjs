@@ -126,23 +126,38 @@ try{
   await click('association-candidate','好');await page.waitForTimeout(200);
   assert.equal(await inputText(),base+'你好');
   assert(await page.locator('[data-action="association-candidate"][data-value="吗"]').count());
+  await click('delete');await page.waitForTimeout(200);
+  assert.equal(await inputText(),base+'你好','Delete with association candidates must keep committed text');
+  assert.equal(await page.locator('[data-action="association-candidate"]').count(),0,'Delete must dismiss the association bar');
+  assert.equal(await page.locator('#keyboard .toolbar').count(),1,'Toolbar returns after dismissing association candidates');
   if(await inputText()===base+'你好'){await page.evaluate(()=>VoxFixIme.edit('select-all'));await page.waitForTimeout(150);await page.evaluate(base=>VoxFixIme.commit(base),base);await page.waitForTimeout(150);}
   await click('language');for(const letter of 'hel'){await click('letter',letter);await page.waitForTimeout(100);}
   await click('delete');await page.waitForTimeout(250);
-  assert.equal(await inputText(),base+'he');
-  assert(await page.locator('[data-action="english-candidate"]').count(),'Own deletion echoes must retain valid English predictions');
-  if(await inputText()===base+'he'){await page.evaluate(()=>VoxFixIme.edit('select-all'));await page.waitForTimeout(150);await page.evaluate(base=>VoxFixIme.commit(base),base);await page.waitForTimeout(150);}
+  assert.equal(await inputText(),base+'he','Delete removes one English letter instead of only hiding predictions');
+  assert(await page.locator('[data-action="english-candidate"]').count(),'English predictions stay for the shortened prefix');
+  await click('delete');await page.waitForTimeout(250);
+  assert.equal(await inputText(),base+'h','Repeated deletes remove one letter each time');
+  await click('delete');await page.waitForTimeout(250);
+  assert.equal(await inputText(),base,'Deleting the last English letter clears the word');
   await click('language');assert.equal(await inputText(),base);
   await click('letter','C');await page.waitForTimeout(150);
   assert.equal(await inputText(),'c');
   assert(await page.locator('[data-action="candidate"]').evaluateAll(buttons=>buttons.length>0&&buttons.every(button=>[...button.textContent].length===1)),'A single initial must offer characters on the installed IME');
   await click('delete');await page.waitForTimeout(150);
+  assert.equal(await inputText(),base,'Deleting the only pinyin letter clears composition and keeps prior text');
   for(const letter of 'QQQQQQ'){await click('letter',letter);await page.waitForTimeout(50);}
   assert.equal(await inputText(),'qqqqqq','Repeated initials remain composing until selection');
   // 断言只钉行为，不钉候选文字：librime 对 q/i 这类不成词片段只回显拼音，不会像旧 JS 表那样硬造整词。
   const repeated=await page.locator('[data-action="candidate"]').first().getAttribute('data-value');assert(repeated,'Repeated initials must still offer candidates on the installed IME');
-  await click('delete');await page.waitForTimeout(150);assert.equal(await inputText(),'qqqqq');
-  const shortened=await page.locator('[data-action="candidate"]').first().getAttribute('data-value');assert(shortened,'Shortened composing must keep candidates');
+  await click('delete');await page.waitForTimeout(150);
+  assert.equal(await inputText(),'qqqqq','Delete in pinyin composition removes one letter, not the whole buffer');
+  assert(await page.locator('[data-action="candidate"]').count(),'Candidates remain for the shortened pinyin');
+  for(let i=0;i<5;i++){await click('delete');await page.waitForTimeout(100);}
+  assert.equal(await inputText(),base,'Deleting the last pinyin letter ends composition without touching prior text');
+  assert.equal(await page.locator('[data-action="candidate"]').count(),0,'Candidate bar must be gone');
+  assert.equal(await page.locator('#keyboard .toolbar').count(),1,'Quick toolbar must be restored');
+  for(const letter of 'QQQQQQ'){await click('letter',letter);await page.waitForTimeout(50);}
+  const shortened=await page.locator('[data-action="candidate"]').first().getAttribute('data-value');assert(shortened,'Restarted composing must still offer candidates');
   await click('candidate',shortened);await page.waitForTimeout(150);assert.equal(await inputText(),shortened);
   await page.evaluate(()=>{VoxFixIme.edit('select-all');VoxFixIme.commit('');});await page.waitForTimeout(150);assert.equal(await inputText(),base);
   const assertLeft=async()=>assert(await page.locator('.candidate-visible').evaluate(row=>{const range=document.createRange();range.selectNodeContents(row.firstElementChild);return range.getBoundingClientRect().left-row.getBoundingClientRect().left<20;}),'Candidate text starts at the left on K60');

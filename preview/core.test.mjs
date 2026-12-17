@@ -67,7 +67,7 @@ assert.deepEqual(voiceResult(snapshot,'演示',true),{text:snapshot.text,cursor:
 assert.deepEqual(settingsFrom({}),defaults);
 assert.deepEqual(settingsFrom({toolbar:[],footerClipboard:false}).toolbar,[]);
 assert.equal('footerClipboard' in settingsFrom({footerClipboard:false}),false,'Legacy footer clipboard setting no longer controls the voice button');
-assert.deepEqual(settingsFrom({toolbar:['emoji','emoji']}).toolbar,['emoji']);
+assert.deepEqual(settingsFrom({toolbar:['clipboard','emoji','clipboard']}).toolbar,['clipboard'],'旧配置里已移除的表情图标读取时丢弃');
 assert.equal(settingsFrom({height:NaN}).height,351);
 assert.equal(settingsFrom({height:999}).height,351);
 assert.throws(()=>settingsFrom({toolbar:['unknown']}));
@@ -132,3 +132,11 @@ assert.equal(deleteRepeatDelay(50),30);
 assert(deleteRepeatDelay(0)<repeatDelay(0),'连删起步快于摇杆');
 assert(deleteRepeatDelay(50)<repeatDelay(50),'连删封底快于摇杆');
 for(let step=1;step<=10;step++)assert(deleteRepeatDelay(step)<=deleteRepeatDelay(step-1),'连删间隔只能变短');
+// 震动设置：强度必须是无级整数 0-100；旧配置缺字段时用默认值。
+assert.equal(settingsFrom({}).hapticEnabled,true);
+assert.equal(settingsFrom({}).hapticStrength,55);
+assert.equal(settingsFrom({hapticStrength:0}).hapticStrength,0);
+assert.equal(settingsFrom({hapticStrength:100}).hapticStrength,100);
+assert.throws(()=>settingsFrom({hapticStrength:101}));
+assert.throws(()=>settingsFrom({hapticStrength:1.5}));
+assert.equal(settingsFrom({smartAssociation:false}).smartAssociation,false);

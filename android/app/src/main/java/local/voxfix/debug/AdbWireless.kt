@@ -38,6 +38,7 @@ internal object AdbWireless {
     const val PROBE_PORT = 18768
     private const val PROBE_TIMEOUT_MS = 700
     private const val KEY_PC_ADDRS = "pc.addrs"
+    private const val KEY_PC_ADDRS6 = "pc.addrs6"
 
 
     fun enabled(resolver: ContentResolver): Boolean =
@@ -83,13 +84,20 @@ internal object AdbWireless {
         return value
     }
 
-    /** 电脑端每次连着就会推一次自己的 IPv4 列表（逗号分隔），可能同时有以太网和 Wi-Fi。 */
-    fun rememberPc(context: Context, addresses: String) {
-        ScreenTextPrefs.file(context).edit().putString(KEY_PC_ADDRS, addresses.trim()).apply()
+    /** 电脑端每次连着就会推一次自己的 IPv4 / 全局 IPv6 列表（逗号分隔），可能同时有以太网和 Wi-Fi。 */
+    fun rememberPc(context: Context, addresses: String, addresses6: String = "") {
+        ScreenTextPrefs.file(context).edit()
+            .putString(KEY_PC_ADDRS, addresses.trim())
+            .putString(KEY_PC_ADDRS6, addresses6.trim())
+            .apply()
     }
 
     fun pcAddresses(context: Context): List<String> =
         ScreenTextPrefs.file(context).getString(KEY_PC_ADDRS, "")
+            .orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+
+    fun pcAddresses6(context: Context): List<String> =
+        ScreenTextPrefs.file(context).getString(KEY_PC_ADDRS6, "")
             .orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
     /** 电脑端伴生工具是否在这条链路上；只回一行 VOXFIX。阻塞调用，必须放后台线程。 */
@@ -101,15 +109,20 @@ internal object AdbWireless {
         }
     }.getOrDefault(false)
 
-    /** 体检：先看手机自己在不在 Wi-Fi，再看和电脑是不是同一网段，最后才探测电脑端进程。 */
+    /**
+     * 体检：先看手机自己在不在 Wi-Fi，再探测电脑端进程。
+     * 优先同网段 IPv4；电脑有线与手机 Wi-Fi 不同 IPv4 网段但共用 IPv6 /64 时，
+     * 用电脑上报的全局 IPv6 探测（2026-12-15 实测该网络 IPv4 不可达、IPv6 可直连）。
+     */
     fun precheck(context: Context): Outcome {
         val subnet = localSubnet(context) ?: return Outcome.NO_WIFI
         val addresses = pcAddresses(context)
-        if (addresses.isEmpty()) return Outcome.NO_PC_INFO
+        val addresses6 = pcAddresses6(context)
+        if (addresses.isEmpty() && addresses6.isEmpty()) return Outcome.NO_PC_INFO
         val sameSubnet = addresses.filter { subnet.contains(it) }
-        if (sameSubnet.isEmpty()) return Outcome.DIFFERENT_NETWORK
-        if (sameSubnet.none { probe(it) }) return Outcome.PC_OFFLINE
-        return Outcome.OK
+        if (sameSubnet.any { probe(it) } || addresses6.any { probe(it) }) return Outcome.OK
+        if (sameSubnet.isNotEmpty() || addresses6.isNotEmpty()) return Outcome.PC_OFFLINE
+        return Outcome.DIFFERENT_NETWORK
     }
 
     /** 后台写 + 回读确认，结果回主线程。 */

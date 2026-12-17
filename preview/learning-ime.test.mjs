@@ -103,13 +103,13 @@ try{
     await key('space').click();assert(await page.evaluate(()=>calls.some(row=>row[0]==='commit'&&row[1]===' ')),'Space keeps inserting a space');
     await key('voice-toggle').click();assert.equal(await page.evaluate(()=>calls.filter(row=>row[0]==='stopVoice').length),1,'Microphone still ends the session after candidates close');
   });
-  await check('existing associations are reported before voice starts and remain dismissible during warmup',async({page,key,choose})=>{
+  await check('starting voice clears existing associations before capture',async({page,key,choose})=>{
     await choose('mingtian','明天');assert(await key('association-candidate').isVisible());
     await key('voice-toggle').click();
     const calls=await page.evaluate(()=>window.calls);
-    assert(calls.findIndex(row=>row[0]==='candidatesVisible'&&row[1]===true)<calls.findIndex(row=>row[0]==='startVoice'));
-    await page.getByRole('button',{name:'收起联想，继续语音'}).click();
-    assert.equal(await key('association-candidate').count(),0);
+    assert(calls.findIndex(row=>row[0]==='candidatesVisible'&&row[1]===false)<calls.findIndex(row=>row[0]==='startVoice'),'Voice must report no candidates before capture');
+    assert.equal(await key('association-candidate').count(),0,'Starting voice clears the old association bar');
+    assert.equal(await page.getByRole('button',{name:'收起联想，继续语音'}).count(),0,'No extra dismiss step is needed before speaking');
     assert.equal(await page.evaluate(()=>calls.filter(row=>row[0]==='stopVoice'||row[0]==='cancelVoice').length),0);
   });
   await check('deletion, cursor move, field change and literal insertion stop phrase assembly',async({page,key,choose,reset,records})=>{

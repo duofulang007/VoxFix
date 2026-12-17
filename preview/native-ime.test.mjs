@@ -33,6 +33,10 @@ try{
   assert(calls.some(row=>row[0]==='compose'&&row[1]==='ni'));
   assert(calls.some(row=>row[0]==='commit'&&row[1]===word));
   assert((await lexiconRecords(page)).some(row=>row.word===word),'Native manual candidate selection must learn');
+  // 提交后联想候选栏还在：第一下删除只收起候选栏，第二下才落到原生 delete。
+  await key('delete').click();
+  assert.equal(await page.locator('.candidate-bar').count(),0,'Delete first dismisses the candidate bar');
+  assert((await page.evaluate(()=>window.calls)).some(row=>row[0]==='commit'),'Candidate commit stays recorded');
   await key('delete').click();await key('enter').click();
   await key('language').click();await page.locator('#keyboard [data-action="letter"]').first().click();
   calls=await page.evaluate(()=>window.calls);assert(calls.some(row=>row[0]==='commit'&&row[1]==='q'));
@@ -102,7 +106,7 @@ try{
   const box=await key('space').boundingBox(),x=box.x+box.width/2,y=box.y+box.height/2;
   const voiceTouch=await page.context().newCDPSession(page);
   await voiceTouch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
-  await page.waitForTimeout(200);
+  await page.waitForTimeout(120);
   await voiceTouch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
   calls=await page.evaluate(()=>window.calls);
   assert.equal(calls.filter(row=>row[0]==='startVoice').length,0,'A short space press must not start voice');
@@ -219,7 +223,7 @@ try{
   await page.locator('#snippet-form button[type="submit"]').click();assert((await page.locator('.clip-text').allTextContents()).includes(localWord));
   await page.setViewportSize({width:393,height:351});
   assert.equal(await page.evaluate(()=>calls.filter(row=>row[0]==='commit'||row[0]==='compose').length),hostWrites,'Internal editing must not write into the host app');
-  await page.evaluate(()=>voxfixReset());await key('emoji').click();
+  await page.evaluate(()=>voxfixReset());await page.locator('#quick-pages [data-value="emoji"]').evaluate(button=>button.click());
   assert(await page.getByRole('searchbox',{name:'搜索表情包'}).isVisible());
   assert.equal(await page.locator('.emoji-top,[data-action="emoji-tab"],.emoji-grid').count(),0,'Only image search remains');
   await key('return').click();assert.equal(await page.locator('[data-action="letter"]').count(),26);

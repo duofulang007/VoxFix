@@ -1355,6 +1355,17 @@ class ScreenTextService : AccessibilityService(), SharedPreferences.OnSharedPref
         /** 无障碍服务实例是否活着。 */
         fun alive(): Boolean = live != null
 
+        /** 电脑同步连接成功的悬浮提示：贴在弧柄旁显示，弧柄不在或未挂上时退回深色 Toast。 */
+        fun showPcNotice(message: String): Boolean {
+            val service = live ?: return false
+            service.main.post {
+                if (!service.connected) return@post
+                val shown = runCatching { service.handle?.showNotice(message) == true }.getOrDefault(false)
+                if (!shown) service.toast(message)
+            }
+            return true
+        }
+
         /**
          * The recording that is actually running.
          *

@@ -54,6 +54,7 @@ LAST_VISIBLE_LAUNCH = {"t": 0.0}   # 上次可见投屏拉起成功时刻
 HEADLESS_AFTER_VISIBLE_SEC = 8.0   # 可见投屏成功后再等这么久，避让并发启动
 _launch_lock = threading.Lock()
 USB_ONLINE = {"value": False}   # 拉起线程据此判断"这条线还在不在"
+DEVICE_ONLINE = {"value": False}  # 任一 adb 设备在线（USB 或无线）：无线自动连接线程据此待机
 CREATE_NO_WINDOW = 0x08000000
 PING_PORT = 18768          # 手机端 AdbWireless.PROBE_PORT 要与此一致
 PING_REPLY = b"VOXFIX\n"
@@ -61,6 +62,19 @@ PC_INFO_ACTION = "local.voxfix.debug.PC_INFO"
 PC_STATE_ACTION = "local.voxfix.debug.PC_STATE"
 HEARTBEAT_SEC = 5.0        # 连着时的心跳：手机据此判断"通道还在、剪贴板可用"
 CLIP_WATCHER_OK = {"value": "0"}
+# 无线调试（免 USB）：USB 拔掉后主动从 mDNS 发现手机无线调试端口并 adb connect，
+# 不再等 adb 自己的 mDNS 自动连接（实测可能十几秒才出现，或一直不连）。
+WIRELESS_SCAN_SEC = 1.0
+WIRELESS_PROBE_SEC = 0.6
+WIRELESS_CONNECT_TIMEOUT = 6
+# 某些网络里电脑有线与手机 Wi-Fi 的 IPv4 不同网段（192.168.1.x / 192.168.2.x）
+# 但共用同一 IPv6 /64；IPv4 直连超时，IPv6 可以直连且更快。电脑在 USB 连着时
+# 记下手机的全局 IPv6，拔线后用 mDNS 给的新端口拼 [IPv6]:port 重连。
+PHONE_IPV6_FILE = os.path.join(LOG_DIR, "phone-ipv6.txt")
+PHONE_IPV6 = {"value": []}
+# 电脑当前联网方式（wired / wifi），随心跳上报给手机做连接方式文案；30 秒缓存避免每拍都拉 PowerShell。
+PC_NETWORK = {"kind": "", "at": -999.0}
+PC_NETWORK_SEC = 30.0
 
 
 def log(msg: str) -> None:
@@ -113,6 +127,127 @@ def pick_serial(devices: list) -> str:
     return ""
 
 
+def mdns_wireless_targets() -> list:
+    """列出手机关联的 `_adb-tls-connect._tcp` 无线调试地址（host:port）。
+
+    只认服务名带本机 USB 序列号 `adb-<serial>-` 的条目，避免连到同一局域网里的
+    其它调试设备；stale 条目会在端口探测阶段被过滤，不会拖慢连接。"""
+    try:
+        out = run_hidden([ADB, "mdns", "services"], 5).stdout
+    except Exception:
+        return []
+    targets = []
+    for line in out.splitlines():
+        parts = line.split()
+        if "_adb-tls-connect._tcp" not in parts:
+            continue
+        idx = parts.index("_adb-tls-connect._tcp")
+        name = " ".join(parts[:idx])
+        if f"adb-{USB_SERIAL}-" not in name:
+            continue
+        addr = parts[-1] if parts else ""
+        if not addr or ":" not in addr:
+            continue
+        if addr not in targets:
+            targets.append(addr)
+    return targets
+
+
+def wireless_port_open(addr: str) -> bool:
+    """先做 0.6s TCP 探测：mDNS 缓存里常有旧端口，直接 adb connect 会空等超时。"""
+    try:
+        host, port_text = addr.rsplit(":", 1)
+        host = host.strip("[]")
+        port = int(port_text)
+        with socket.create_connection((host, port), WIRELESS_PROBE_SEC):
+            return True
+    except Exception:
+        return False
+
+
+def wireless_connect_loop() -> None:
+    """USB 不在线时持续发现并连接手机无线调试，连上后立即回台。"""
+    last_fail = {"target": "", "at": 0.0}
+    while True:
+        time.sleep(WIRELESS_SCAN_SEC)
+        try:
+            if USB_ONLINE["value"] or DEVICE_ONLINE["value"]:
+                continue
+            targets = mdns_wireless_targets()
+            if not targets:
+                continue
+            ports = []
+            for target in targets:
+                port = target.rsplit(":", 1)[-1]
+                if port.isdigit() and port not in ports:
+                    ports.append(port)
+            candidates = []
+            for port in ports:
+                for ip in PHONE_IPV6["value"]:
+                    addr = f"[{ip}]:{port}"
+                    if addr not in candidates:
+                        candidates.append(addr)
+            for target in targets:
+                if target not in candidates:
+                    candidates.append(target)
+            for target in candidates:
+                if USB_ONLINE["value"] or DEVICE_ONLINE["value"]:
+                    break
+                if not wireless_port_open(target):
+                    continue
+                result = run_hidden(
+                    [ADB, "connect", target], WIRELESS_CONNECT_TIMEOUT)
+                out = ((result.stdout or "") + " " + (result.stderr or "")).strip()
+                low = out.lower()
+                ok = result.returncode == 0 and (
+                    "connected to" in low or "already connected" in low
+                ) and all(bad not in low for bad in (
+                    "unable to connect", "failed to connect", "cannot connect",
+                    "refused", "timed out"))
+                if ok:
+                    DEVICE_ONLINE["value"] = True
+                    log(f"无线 adb 已连接 → {target}")
+                    break
+                now = time.monotonic()
+                if target != last_fail["target"] or now - last_fail["at"] > 10:
+                    last_fail = {"target": target, "at": now}
+                    log(f"无线 adb 连接失败 {target}: {out[:160]}")
+        except Exception as error:
+            log(f"无线自动连接异常（忽略继续）: {error}")
+            time.sleep(2.0)
+
+
+def pc_network_kind() -> str:
+    """电脑当前上网方式：有启用的有线网卡（802.3）优先，其次无线网卡（Native 802.11）。
+
+    这里的「wifi」指电脑自己用无线网卡上网，不是手机侧 Wi-Fi；电脑插网线时一律报 wired，
+    手机端据此显示「有线网络」，不再把网线连接误写成「Wi-Fi」。
+    """
+    now = time.monotonic()
+    if PC_NETWORK["kind"] and now - PC_NETWORK["at"] < PC_NETWORK_SEC:
+        return PC_NETWORK["kind"]
+    kind = "wired"
+    try:
+        out = run_hidden(
+            ["powershell", "-NoProfile", "-Command",
+             "Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | "
+             "ForEach-Object { $_.PhysicalMediaType }"], 10).stdout
+        media = (out or "").lower()
+        if "802.3" in media:
+            kind = "wired"
+        elif "802.11" in media or "wireless" in media:
+            kind = "wifi"
+        else:
+            kind = "wired"
+    except Exception as error:
+        log(f"检测电脑联网方式失败（按有线处理）: {error}")
+    if kind != PC_NETWORK["kind"]:
+        log(f"电脑联网方式 → {kind}")
+    PC_NETWORK["kind"] = kind
+    PC_NETWORK["at"] = now
+    return kind
+
+
 def local_ipv4() -> list:
     """本机所有非回环 IPv4（可能同时有以太网和 Wi-Fi 两个）。"""
     addrs = set()
@@ -124,6 +259,74 @@ def local_ipv4() -> list:
     except OSError as error:
         log(f"枚举本机地址失败: {error}")
     return sorted(addrs)
+
+
+def local_ipv6_global() -> list:
+    """本机全局 IPv6（排除回环/链路本地/ULA）：与手机同一 /64 时用于跨 IPv4 网段探测。"""
+    addrs = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET6):
+            ip = info[4][0].split("%")[0]
+            low = ip.lower()
+            if ip and not low.startswith(("fe80", "fc", "fd", "::1", "::ffff:")):
+                addrs.add(ip)
+    except OSError:
+        pass
+    return sorted(addrs)
+
+
+def load_phone_ipv6() -> list:
+    try:
+        with open(PHONE_IPV6_FILE, encoding="utf-8") as f:
+            values = [line.strip() for line in f if line.strip()]
+        return [value for value in values if ":" in value]
+    except OSError:
+        return []
+
+
+def remember_phone_ipv6(addresses: list) -> None:
+    """持久化手机 Wi-Fi 的全局 IPv6，伴生进程重启后 USB 不在线仍能重连。"""
+    values = [a for a in addresses if ":" in a]
+    if not values or values == PHONE_IPV6["value"]:
+        if values:
+            PHONE_IPV6["value"] = values
+        return
+    PHONE_IPV6["value"] = values
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        tmp = PHONE_IPV6_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("\n".join(values) + "\n")
+        os.replace(tmp, PHONE_IPV6_FILE)
+        log(f"记录手机 IPv6 → {', '.join(values)}")
+    except OSError as error:
+        log(f"记录手机 IPv6 失败: {error}")
+
+
+def phone_ipv6_addresses(serial: str) -> list:
+    """经 adb 读手机 Wi-Fi 的全局 IPv6（仅在设备在线时调用，失败返回空）。"""
+    if not serial:
+        return []
+    try:
+        out = run_hidden([ADB, "-s", serial, "shell", "ip -6 addr show wlan0"], 6).stdout
+    except Exception:
+        return []
+    result = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and parts[0] == "inet6" and "global" in parts:
+            addr = parts[1].split("/")[0]
+            if ":" in addr and not addr.lower().startswith("fe80") and addr not in result:
+                result.append(addr)
+    return result
+
+
+def refresh_phone_ipv6(serial: str) -> None:
+    if not serial:
+        return
+    addresses = phone_ipv6_addresses(serial)
+    if addresses:
+        remember_phone_ipv6(addresses)
 
 
 def ping_server() -> None:
@@ -151,19 +354,46 @@ def ping_server() -> None:
             time.sleep(0.2)
 
 
+def ping_server_v6() -> None:
+    """IPv6 独立监听（IPV6_V6ONLY=1，与 IPv4 监听同端口不冲突）：跨 IPv4 网段时手机用它探测电脑。"""
+    try:
+        server = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        server.bind(("::", PING_PORT))
+        server.listen(8)
+    except OSError as error:
+        log(f"探测端口 IPv6 监听失败（继续仅 IPv4）: {error}")
+        return
+    log(f"探测端口已监听 [::]:{PING_PORT}，IPv6 地址 {local_ipv6_global()}")
+    while True:
+        try:
+            conn, _peer = server.accept()
+            with conn:
+                conn.settimeout(2)
+                conn.sendall(PING_REPLY)
+        except Exception as error:
+            log(f"探测 IPv6 连接异常（忽略）: {error}")
+            time.sleep(0.2)
+
+
 def push_pc_info(serial: str) -> None:
     """把本机地址推给手机，手机据此判断"是不是同一网段"。"""
     if not serial:
         return
     addrs = ",".join(local_ipv4())
+    addrs6 = ",".join(local_ipv6_global())
     if not addrs:
         return
     try:
         # 必须带 -p：Android 8+ 对清单里的隐式广播不再投递，实测无 -p 时 result=0 没人收
-        run_hidden([ADB, "-s", serial, "shell", "am", "broadcast", "-a",
-                    PC_INFO_ACTION, "-p", "local.voxfix.debug",
-                    "--es", "addrs", addrs], 10)
-        log(f"推送电脑地址 → {addrs}")
+        cmd = [ADB, "-s", serial, "shell", "am", "broadcast", "-a",
+               PC_INFO_ACTION, "-p", "local.voxfix.debug",
+               "--es", "addrs", addrs]
+        if addrs6:
+            cmd += ["--es", "addrs6", addrs6]
+        run_hidden(cmd, 10)
+        log(f"推送电脑地址 → {addrs}" + (f" / {addrs6}" if addrs6 else ""))
     except Exception as error:
         log(f"推送电脑地址失败: {error}")
 
@@ -401,10 +631,14 @@ def main() -> None:
     sys.excepthook = log_sys_hook
     threading.excepthook = log_thread_hook
 
+    PHONE_IPV6["value"] = load_phone_ipv6()
     snapshots = queue.Queue()
     threading.Thread(target=track_devices_loop, args=(snapshots,),
                      daemon=True, name="track-devices").start()
     threading.Thread(target=ping_server, daemon=True, name="ping").start()
+    threading.Thread(target=ping_server_v6, daemon=True, name="ping-v6").start()
+    threading.Thread(target=wireless_connect_loop, daemon=True,
+                     name="wifi-adb").start()
 
     usb_was_online = None
     last_devices = []
@@ -414,6 +648,7 @@ def main() -> None:
     last_pc_info = 0.0
     last_beat = 0.0
     headless_serial = ""
+    last_headless_serial = ""
     while True:
         try:
             # ① 事件流快照（毫秒级）；② 对账兜底（最迟 RECONCILE_SEC）
@@ -430,14 +665,21 @@ def main() -> None:
                     devices = poll
 
             if devices is not None:
+                DEVICE_ONLINE["value"] = bool(devices)
                 if devices != last_devices:
                     log(f"设备表变化: {devices}")
-                    push_pc_info(pick_serial(devices))
+                    current_serial = pick_serial(devices)
+                    push_pc_info(current_serial)
+                    if USB_SERIAL in devices:
+                        refresh_phone_ipv6(USB_SERIAL)
+                    # 连接/切换后立即心跳与维护：手机侧马上显示已连接，无窗口文本通道也不必等慢速周期。
+                    last_beat = 0.0
+                    last_maint = 0.0
                 last_devices = devices
                 if devices and now - last_beat >= HEARTBEAT_SEC:
                     last_beat = now
                     push_state(pick_serial(devices),
-                               "usb" if USB_SERIAL in devices else "wifi")
+                               "usb" if USB_SERIAL in devices else pc_network_kind())
                 usb_online = USB_SERIAL in devices
                 first = usb_was_online is None
                 if first or usb_online != usb_was_online:
@@ -453,7 +695,10 @@ def main() -> None:
             last_maint = now
             if now - last_pc_info > 60:      # 地址/网段可能被 DHCP 换掉，定期补推
                 last_pc_info = now
-                push_pc_info(pick_serial(last_devices))
+                info_serial = pick_serial(last_devices)
+                push_pc_info(info_serial)
+                if info_serial:
+                    refresh_phone_ipv6(info_serial)
 
             procs = process_commands()
             watcher = any("copyq_phone_sync.py" in (c or "")
@@ -470,15 +715,21 @@ def main() -> None:
             serial = pick_serial(last_devices)
 
             # 设备序列号变化（USB↔无线切换/重连换端口）→ 旧通道必死，
-            # 杀掉僵尸让下一轮按新序列号重拉（解决 hang 住但进程还在的情况）
+            # 杀掉僵尸并立刻按新序列号拉起（不再等下一轮 10s 慢速维护）。
             if headless_pid and headless_serial and serial and \
                     serial != headless_serial:
                 run_hidden(["taskkill", "/PID", str(headless_pid), "/F"], 10)
                 log(f"设备切换 {headless_serial} → {serial}，"
                     f"重启无窗口 scrcpy（旧进程 {headless_pid}）")
+                headless_pid = 0
                 headless_serial = ""
+                last_headless_try = 0.0
             elif headless_pid and not headless_serial and serial:
                 headless_serial = serial
+
+            if serial != last_headless_serial:
+                last_headless_serial = serial
+                last_headless_try = 0.0   # 新设备连接不受旧连接的重试冷却阻塞
 
             if not headless_pid and serial and \
                     time.monotonic() - last_headless_try > HEADLESS_RETRY_SEC:

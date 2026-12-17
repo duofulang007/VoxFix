@@ -69,7 +69,7 @@ REMOTE_STORE = f"/data/user/0/{PACKAGE}/files/screenshot-clipboard"
 IMPORT_DIR = "clipboard-import"
 PUSH_TEXT_LIMIT = 10000     # 与 VoxFix 键盘剪贴板历史单条上限一致
 PUSH_MAX_IMAGE = 16 * 1024 * 1024  # 与 ScreenshotStore 单图上限一致
-TAB_POLL_SEC = 2.0          # 标签条数轮询间隔
+TAB_POLL_SEC = 1.0          # 标签条数轮询间隔（免 USB 无线重连后尽快推送）
 STATE_FILE = Path(__file__).resolve().parent.parent / ".android" / "copyq-phone-sync" / "state.json"
 
 # VoxFix ClipboardImportReceiver 的广播 action（与 android 端常量一一对应）
@@ -272,10 +272,11 @@ _serial_cache = {"value": None, "checked": 0.0}
 def get_serial() -> str | None:
     """优先 USB（6959dba1），不在则用无线（192.168.2.40:<port>）；无设备返回 None。
 
-    每 10s 最多刷新一次 adb devices（本地命令，不碰手机）；返回 None 时调用方应静默等待，
+    每 1s 最多刷新一次 adb devices（本地命令，不碰手机）：USB 拔出后伴生工具会很快
+    自动连上无线调试，不能再用 10s 缓存把新设备拖慢；返回 None 时调用方应静默等待，
     不得对不存在的设备反复发起 adb 命令。"""
     now = time.monotonic()
-    if now - _serial_cache["checked"] < 10:
+    if now - _serial_cache["checked"] < 1.0:
         return _serial_cache["value"]
     _serial_cache["checked"] = now
     try:
@@ -386,7 +387,7 @@ def image_loop() -> None:
         f"兜底 {IMAGE_FALLBACK_SEC}s，{PACKAGE}:{STORE_DIR}）")
     while True:
         if get_serial() is None:
-            time.sleep(5.0)  # 无在线设备：静默待机，不产生任何手机侧流量
+            time.sleep(1.0)  # 无在线设备：静默待机；无线刚连上时 1s 内恢复图片通道
             continue
         try:
             image_scan(seen)

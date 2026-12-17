@@ -1,8 +1,8 @@
 import {createPersonalLexicon,lexiconMaxBytes} from './lexicon.mjs';
 import { deleteRepeatDelay, joystickHoldRate, defaults, keyboardGeometry, cursorFeedbackPosition, joystick, joystickLevel, joystickRadii, joystickRho, toolbarItems, settingsFrom, replaceRange, erase, moveCursor, voiceResult, validateSnippets, addSnippet, validateLearning, learnWord, learnSelection, rankLearned, snippetLimit, phraseItemLimit, phraseLengthLimit, phraseGroupLimit, flattenPhrases, migratePhraseGroups } from './core.mjs';
 import { createVoiceOrb } from './voice-orb.mjs';
-import { loadPinyin, pinyinCandidates, nineCandidates, setPhraseOptions, phraseCandidates, associationCandidates, pinyinConsumed, hasPinyinMatch, isSyllable, selectionCode, learnedCandidates, learnedAssociations, clipboardMatches } from './pinyin.mjs';
-import { loadEnglish,loadPersonalEnglish,englishCandidates,hasEnglishWord } from './english.mjs';
+import { loadPinyin, pinyinCandidates, nineCandidates, setPhraseOptions, phraseCandidates, associationCandidates, pinyinConsumed, hasPinyinMatch, isSyllable, selectionCode, learnedCandidates, learnedAssociations, clipboardMatches, ninePinyinOptions } from './pinyin.mjs';
+import { loadEnglish,loadPersonalEnglish,englishCandidates,hasEnglishWord,t9EnglishCandidates } from './english.mjs';
 import { loadClipboardSplitter } from './split.mjs';
 import { createMemeSearch } from './meme-search.mjs';
 import { imageFit } from './image-fit.mjs';
@@ -47,7 +47,7 @@ async function openClipboardSplit(text,fromEditor=false){
     if(request!==splitRequest)return;
     if(fromEditor){if(target.value!==text||localInput!==target&&!snippetDialog.open)return;}
     else if(state.page!=='clipboard'||state.clipTab!=='clipboard'||!clips.includes(text))return;
-    if(!fromEditor&&state.comp){commit(currentCandidates()[0]||state.comp.raw);if(state.comp)commit(state.comp.raw);}
+    if(!fromEditor&&state.comp){commit(commitTarget());if(state.comp)commit(state.comp.raw);}
     let nativeId;
     if(nativeIme&&!fromEditor){nativeId=JSON.parse(nativeIme.splitBegin()).session;if(!Number.isInteger(nativeId))throw Error('当前输入框暂不支持拆词上屏');}
     clearSelectionLock();state.selectionActions=false;state.comp=null;englishPrefix='';context='';learningChain=[];associatedWords=[];
@@ -131,7 +131,14 @@ if(nativeIme&&typeof nativeIme.takePendingMirror==='function'){try{
 const mirrorTimers={};
 const mirrorPref=(key,value)=>{try{clearTimeout(mirrorTimers[key]);mirrorTimers[key]=setTimeout(()=>{try{nativeIme?.mirrorPref?.(key,JSON.stringify(value));}catch{/* 镜像失败不影响本机保存 */}},400);}catch{/* 无定时器环境时放弃镜像，本机 localStorage 仍然正常 */}};
 let settings = structuredClone(defaults);
-try { const stored = localStorage.getItem('voxfix-layout-v1'); if (stored) {const saved=JSON.parse(stored);settings=settingsFrom(saved);localStorage.setItem('voxfix-layout-v1',JSON.stringify({...saved,...keyboardGeometry,rememberInput:true}));} } catch { /* Keep malformed or unwritable saved data untouched. */ }
+try { const stored = localStorage.getItem('voxfix-layout-v1'); if (stored) {const saved=JSON.parse(stored);settings=settingsFrom(saved);localStorage.setItem('voxfix-layout-v1',JSON.stringify({...saved,...keyboardGeometry,rememberInput:true,toolbar:settings.toolbar}));} } catch { /* Keep malformed or unwritable saved data untouched. */ }
+// 按键震动配置以原生 SharedPreferences 为准：外壳「设置 → 按键反馈」和键盘改的是同一处，
+// 键盘重启后必须显示原生值，否则两边会各显示一套。
+if(nativeIme?.hapticConfig)try{
+  const haptic=JSON.parse(nativeIme.hapticConfig());
+  if(typeof haptic.enabled==='boolean')settings.hapticEnabled=haptic.enabled;
+  if(Number.isInteger(haptic.strength))settings.hapticStrength=haptic.strength;
+}catch{}
 if(nativeIme&&!settings.toolbar.includes('menu'))settings.toolbar.unshift('menu');
 const state = { page: 'letters', returnPage:'letters', symbolReturn:'letters', language: 'zh', shift: 0, symbol: '常用', locked: false, night: false, clipTab: 'clipboard', clipLocked: false, popup: null, comp: null, voice: null, hidden: false, layout: '26', voiceTimer: null, cursorDrag: null, selectionActions: false, clipGroup: 0, clipManage: false, clipSelected: [], clipConfirm: null, clipCandidate: '', clipGroupMenu: null };
 let clipTabTap=null;
@@ -238,7 +245,7 @@ function paintReferenceHighlight(locate=false){
   if(locate){const mark=layer.querySelector('mark');input.scrollTop+=mark.getBoundingClientRect().top-input.getBoundingClientRect().top-input.clientHeight/3;layer.scrollTop=input.scrollTop;}
 }
 function finishClipboardEditor(apply){
-  if(apply){if(state.comp){commit(currentCandidates()[0]||state.comp.raw);if(state.comp)commit(state.comp.raw);}if(editor.value.trim())insertClipboardReference(editor.value);return;}
+  if(apply){if(state.comp){commit(commitTarget());if(state.comp)commit(state.comp.raw);}if(editor.value.trim())insertClipboardReference(editor.value);return;}
   const prior=quoteEditor;closeLocalEditor();quoteEditor=null;state.comp=prior.comp;state.language=prior.language;state.layout=prior.layout;context=prior.context;associatedWords=prior.associatedWords;referencePopup=prior.referencePopup;referenceMatches=prior.referenceMatches;clipReference=prior.clipReference;referenceWanted=prior.referenceWanted;candidateRestoreScroll=prior.candidateScroll;render();
 }
 try{const saved=JSON.parse(localStorage.getItem('voxfix-keyboard-v1'));if(saved){if(['9','26'].includes(saved.layout))state.layout=saved.layout;if(['zh','en'].includes(saved.language))state.language=saved.language;if(typeof saved.night==='boolean')state.night=saved.night;}}catch{}
@@ -284,7 +291,7 @@ function applyPendingLayout(src){
     const next=settingsFrom(src);
     if(nativeIme&&!next.toolbar.includes('menu'))next.toolbar.unshift('menu');
     settings=next;
-    try{localStorage.setItem('voxfix-layout-v1',JSON.stringify({...src,...keyboardGeometry,rememberInput:true}));}catch{}
+    try{localStorage.setItem('voxfix-layout-v1',JSON.stringify({...src,...keyboardGeometry,rememberInput:true,toolbar:next.toolbar}));}catch{}
   }catch{/* 布局损坏就保留当前设置，不能把键盘打空 */}
 }
 globalThis.voxfixApplyPendingMirror=(raw)=>{try{
@@ -532,14 +539,14 @@ function haltJoystick(g=gesture){
 // 表情长按连发、候选词长按、工具栏长按排序共用的按住计时状态。
 let itemHold = null, toolbarHold = null, toolbarDrag = null, groupHold = null;
 let context='',associatedWords=[],candidateMode='words',candidateGridWords=[],candidateGridShown=0;
-function refreshAssociations(){associatedWords=[...new Set([...(settings.rememberInput&&!privateField?learnedAssociations(context,personalLexicon.associations(context)):[]),...associationCandidates(context,240)])].slice(0,240);}
+function refreshAssociations(){associatedWords=settings.smartAssociation?[...new Set([...(settings.rememberInput&&!privateField?learnedAssociations(context,personalLexicon.associations(context)):[]),...associationCandidates(context,240)])].slice(0,240):[];}
 function rememberContext(text){context=(context+text).match(/[\u3400-\u9fff]+$/)?.[0]?.slice(-16)||'';refreshAssociations();}
 function recordChoice(raw,word,preedit=''){
   if(clipSearch&&localInput){learningChain=[];return;}
   if(quoteEditor||!settings.rememberInput||privateField||noPersonalizedLearning||state.language!=='zh'||!/^[\u3400-\u9fff]{1,60}$/.test(word)||!raw||raw.length>60){learningChain=[];return;}
   try{
     let changes;
-    if(state.layout==='9'){changes=learnWord([],'9:'+raw,word,selectionCode(raw,word,preedit,personalLexicon.lookup(raw)));learningChain=[];}
+    if(state.layout==='9'&&!state.comp?.pinyin){changes=learnWord([],'9:'+raw,word,selectionCode(raw,word,preedit,personalLexicon.lookup(raw)));learningChain=[];}
     else({records:changes,chain:learningChain}=learnSelection([],learningChain,raw.toLowerCase(),word,selectionCode(raw,word,preedit,personalLexicon.lookup(raw)),Date.now()));
     personalLexicon.learn(changes);
   }catch(error){learningChain=[];toast('选词记忆未保存：'+error.message);}
@@ -843,13 +850,16 @@ function candidateStrip(words,action='candidate') {
   return `<div class="candidate-visible${state.language==='zh'&&state.layout==='26'?' natural-candidates':''}" tabindex="0" aria-label="候选字，左右滑动浏览" data-query="${esc(state.comp?.raw||words.join(','))}">${rows.join('')}</div>${reference}`;
 
 }
+// 九键的输入码是数字，无候选时不能把数字当文字上屏；26 键保留「上屏原始拼音」的语义。
+function commitTarget(){return currentCandidates()[0]||(state.layout==='9'?'':state.comp?.raw||'');}
 function currentCandidates() {
   if(!state.comp)return associatedWords;
-  if(state.language==='en')return englishCandidates(state.comp.raw);
+  if(state.language==='en')return state.layout==='9'?t9EnglishCandidates(state.comp.raw):englishCandidates(state.comp.raw);
   const useNative=nativePinyinActive(),limit=state.page==='candidates'?2000:240;
-  let words=useNative?JSON.parse(nativeIme.pinyinCandidates(state.comp.raw,limit)).words||[]:(state.layout==='9'?nineCandidates:pinyinCandidates)(state.comp.raw,limit);
+  let words=useNative?JSON.parse(nativeIme.pinyinCandidates(state.comp.raw,limit)).words||[]:(state.layout==='9'&&!state.comp.pinyin?nineCandidates:pinyinCandidates)(state.comp.raw,limit);
   if(useNative)words=[...new Set([...phraseCandidates(state.comp.raw),...words])];
-  if(settings.rememberInput&&!privateField){
+  // 选词记忆只属于中文：英文（含九键 T9 数字码）混进 p:/9: 记录会把中文词塞进英文候选。
+  if(settings.rememberInput&&!privateField&&state.language==='zh'){
     const learning=personalLexicon.lookup(state.comp.raw);
     const recalled=learnedCandidates(state.comp.raw,learning,limit),key=(state.layout==='9'?'9:':'p:')+state.comp.raw.toLowerCase();
     words=[...new Set([...recalled,...words])];
@@ -885,11 +895,14 @@ function nearbyPinyin(raw){
   return [...picks.slice(0,3),first];
 }
 function candidatePanel(){
+  // 九键左侧联动：数字串 → 可行拼音组合（ni hao / mi gan…），点击后把输入码换成该拼音再选字。
+  const nineMode=state.layout==='9'&&state.comp&&!state.comp.pinyin;
+  const ninePicks=nineMode?ninePinyinOptions(state.comp.raw,4):[];
   const picks=nearbyPinyin(state.comp?.raw||''),words=currentCandidates();
   const characters=words.filter(word=>/^[\u3400-\u9fff]$/u.test(word)),chars=candidateMode==='characters';
   const mode=button(chars?'切换词候选':'切换字候选','candidate-mode','','panel-key key function',`<span class="candidate-mode-label"><span${chars?'':' class="selected"'}>词</span><span class="mode-divider">/</span><span${chars?' class="selected"':''}>字</span></span>`).replace('<button ',`<button aria-pressed="${chars}"${!state.comp||!characters.length?' disabled':''} `);
   candidateGridWords=chars?characters:words;candidateGridShown=Math.min(96,candidateGridWords.length);
-  return `<div class="candidate-panel"><div class="candidate-card"><div class="panel-pinyin" aria-label="相近拼音">${picks.map(syllable=>button(syllable,'candidate-pinyin',syllable,'pinyin-item',esc(syllable))).join('')}</div><div class="candidate-grid">${candidateCells(candidateGridWords.slice(0,candidateGridShown))}</div></div><div class="panel-actions">${mode}${button('删除','delete','','panel-key key function',icon('delete'))}${button('上一页','candidate-page','up','panel-key key function',icon('hide','flip'))}${button('下一页','candidate-page','down','panel-key key function',icon('hide'))}${button('返回键盘','more-candidates','','panel-key key function','返回')}</div></div>${footer()}`;
+  return `<div class="candidate-panel"><div class="candidate-card"><div class="panel-pinyin" aria-label="相近拼音">${nineMode?ninePicks.map(item=>button(item.label,'candidate-pinyin',item.code,'pinyin-item',esc(item.label))).join(''):picks.map(syllable=>button(syllable,'candidate-pinyin',syllable,'pinyin-item',esc(syllable))).join('')}</div><div class="candidate-grid">${candidateCells(candidateGridWords.slice(0,candidateGridShown))}</div></div><div class="panel-actions">${mode}${button('删除','delete','','panel-key key function',icon('delete'))}${button('上一页','candidate-page','up','panel-key key function',icon('hide','flip'))}${button('下一页','candidate-page','down','panel-key key function',icon('hide'))}${button('返回键盘','more-candidates','','panel-key key function','返回')}</div></div>${footer()}`;
 }
 function candidateCells(words){return words.map(word=>button('候选：'+word,state.comp?'candidate':'association-candidate',word,'candidate-hold',`<span class="candidate-word">${esc(word)}</span>`)).join('');}
 function appendCandidates(){
@@ -1000,7 +1013,7 @@ function undoGroupDelete(){
 // 新建 / 重命名分组共用键盘内编辑框。
 function openPhraseGroupEditor(index=-1){
   if(localInput){toast('请先保存或取消当前编辑');return;}
-  if(state.comp)commit(state.comp.raw);
+  if(state.comp)commit(commitTarget());
   const renaming=index>=0,group=renaming?phraseGroups[index]:null;
   if(renaming&&!group)return;
   const input=document.createElement('input');input.type='text';input.placeholder='分组名称';input.setAttribute('aria-label','常用语分组名称');input.setAttribute('maxlength','8');
@@ -1218,7 +1231,7 @@ function openSnippet(index=-1){
   snippetEdit={...(snippetDraft?.edit||{tab:state.clipTab,index,original,group:state.clipGroup}),language:state.language,layout:state.layout};
   $('snippet-title').textContent=(snippetEdit.index<0?'添加':'编辑')+(snippetEdit.tab==='clipboard'?'剪贴板内容':`常用语 · ${currentGroup().name}`);
   $('snippet-content').value=snippetDraft?.text??original;snippetDraft=null;$('snippet-error').textContent='';
-  if(nativeIme){if(state.comp)commit(state.comp.raw);localInput=$('snippet-content');editor=localInput;localPanel.append(snippetForm);localPanel.hidden=false;state.page='letters';}
+  if(nativeIme){if(state.comp)commit(commitTarget());localInput=$('snippet-content');editor=localInput;localPanel.append(snippetForm);localPanel.hidden=false;state.page='letters';}
   else snippetDialog.showModal();$('snippet-content').focus();
 }
 const layouts = [['9','9键拼音','拼'],['26','26键拼音','拼'],['en26','26键英文','EN']];
@@ -1238,13 +1251,13 @@ const memeSearch=createMemeSearch({
 function openMemeSearch(){
   if(localInput===memeInput)return;
   if(localInput){toast('请先保存或取消当前编辑');return;}
-  if(state.comp)commit(currentCandidates()[0]||state.comp.raw);
+  if(state.comp)commit(commitTarget());
   localInput=memeInput;editor=memeInput;state.comp=null;englishPrefix='';associatedWords=[];
   state.page='letters';localPanel.replaceChildren(memeHost);nativeIme?.searchFocus?.(true);render();memeInput.focus({preventScroll:true});
 }
 function closeMemeSearch(){
   if(localInput!==memeInput)return;
-  if(state.comp)commit(currentCandidates()[0]||state.comp.raw);
+  if(state.comp)commit(commitTarget());
   const query=memeInput.value;closeLocalEditor();state.page='emoji';memeSearch.search(query);render();
 }
 function paintMemeSearch(){
@@ -1646,9 +1659,17 @@ function feedback(message) { $('feedback').textContent=message; }
 function toast(message) { clearTimeout(toastTimer); $('toast').textContent=message; $('toast').hidden=false; toastTimer=setTimeout(()=>$('toast').hidden=true,2600); feedback(message); }
 function persist() { updatePhraseOptions();try { localStorage.setItem('voxfix-layout-v1',JSON.stringify(settings));mirrorPref('layout',settings); } catch { feedback('当前浏览器不能保存设置，可以导出文件留存。'); } }
 function applyText(result, end=result.cursor) { editor.value=result.text; editor.setSelectionRange(result.cursor,end); editor.scrollTop=editor.scrollHeight;paintReferenceHighlight(); $('send').innerHTML=icon(editor.value?'send':'voice'); if(nativeIme&&!localInput&&state.comp)nativeIme.compose(state.comp.raw); }
-function insert(value) { state.clipCandidate='';englishPrefix='';if(nativeIme&&state.comp){commit(currentCandidates()[0]||state.comp.raw);if(state.comp)commit(state.comp.raw);}learningChain=[];state.comp=null;rememberContext(value);if(nativeIme&&!localInput){nativeIme.commit(value);applyText({text:'',cursor:0});return;} applyText(replaceRange(editor.value,editor.selectionStart,editor.selectionEnd,value)); }
+function insert(value) { state.clipCandidate='';englishPrefix='';if(nativeIme&&state.comp){commit(commitTarget());if(state.comp)commit(state.comp.raw);}learningChain=[];state.comp=null;rememberContext(value);if(nativeIme&&!localInput){nativeIme.commit(value);applyText({text:'',cursor:0});return;} applyText(replaceRange(editor.value,editor.selectionStart,editor.selectionEnd,value)); }
 function commit(word) {
   if(!state.comp)return;
+  if(state.language==='en'&&state.layout==='9'){
+    const previous=state.comp;
+    if(nativeIme&&!localInput){nativeIme.commit(word);applyText({text:'',cursor:0});}
+    else applyText(replaceRange(editor.value,previous.start,previous.start+previous.raw.length,word));
+    state.comp=null;englishPrefix='';context='';learningChain=[];
+    if(state.page==='candidates')state.page='letters';
+    return;
+  }
   const nativeRows=nativePinyinActive()?JSON.parse(nativeIme.pinyinCandidates(state.comp.raw,state.page==='candidates'?2000:240)):null;
   if(localInput&&nativeRows&&typeof nativeIme.pinyinChooseLocal==='function'&&word!==state.comp.raw&&word&&(nativeRows.words||[]).includes(word)){
     const selected=JSON.parse(nativeIme.pinyinChooseLocal(state.comp.raw,word));
@@ -1669,44 +1690,77 @@ function commit(word) {
     if(state.page==='candidates')state.page='letters';return;
   }
   if((!nativeIme||localInput)&&editor.value.slice(state.comp.start,state.comp.start+state.comp.raw.length)!==state.comp.raw){state.comp=null;render();return;}
-  const previous=state.comp,consumed=state.language==='zh'&&state.layout!=='9'?pinyinConsumed(previous.raw,word):previous.raw.length,remaining=previous.raw.slice(consumed);
-  const checked=nativeIme&&!localInput&&typeof nativeIme.commitAccepted==='function';
+  const previous=state.comp,consumed=state.language==='zh'&&(state.layout!=='9'||previous.pinyin)?pinyinConsumed(previous.raw,word):previous.raw.length,remaining=previous.raw.slice(consumed);
+  // 拼音联动时输入码已换成拼音串，librime 的 composing 与 JS 候选不同名，
+  // 不再用「librime 是否接受该词」做前置校验，避免误报未提交。
+  const checked=nativeIme&&!localInput&&!previous.pinyin&&typeof nativeIme.commitAccepted==='function';
   if(checked&&!JSON.parse(nativeIme.commitAccepted(word)).committed){feedback('文字未提交，请重试。');return;}
   recordChoice(previous.raw.slice(0,consumed),word,nativeRows?.preedit);
   rememberContext(word);
-  if(nativeIme&&!localInput){state.comp=remaining?{start:0,raw:remaining}:null;if(!checked)nativeIme.commit(word);applyText({text:remaining,cursor:remaining.length});}
-  else{applyText(replaceRange(editor.value,previous.start,previous.start+previous.raw.length,word+remaining));state.comp=remaining?{start:previous.start+word.length,raw:remaining}:null;}
+  if(nativeIme&&!localInput){state.comp=remaining?{start:0,raw:remaining,pinyin:previous.pinyin}:null;if(!checked)nativeIme.commit(word);applyText({text:remaining,cursor:remaining.length});}
+  else{applyText(replaceRange(editor.value,previous.start,previous.start+previous.raw.length,word+remaining));state.comp=remaining?{start:previous.start+word.length,raw:remaining,pinyin:previous.pinyin}:null;}
   if(state.page==='candidates')state.page='letters';
 }
-function inputLetter(value) {
+// shift 供实体键盘传入：软键用 state.shift，电脑键盘用这一击自己的 Shift 状态。
+function inputLetter(value,shift=state.shift) {
     state.clipCandidate='';
-    if(nativeIme&&!localInput&&state.language==='en'){const prior=englishPrefix,char=state.shift?value.toUpperCase():value.toLowerCase();insert(char);englishPrefix=privateField?'':(prior+char).slice(-60);return;}
+    // 九键英文：按键是 2-9 的数字码，交给 T9 词库预测；旧实现直接 insert 数字，
+    // 打一句英文会变成一串数字，和 26 键英文完全不是一回事。
+    if(state.layout==='9'&&state.language==='en'){
+      if(!/^[2-9]$/.test(String(value)))return;
+      const start=editor.selectionStart;
+      if(!state.comp||start!==state.comp.start+state.comp.raw.length||start!==editor.selectionEnd)state.comp={start,raw:''};
+      state.comp.raw+=String(value);
+      applyText(replaceRange(editor.value,start,editor.selectionEnd,String(value)));
+      return;
+    }
+    if(nativeIme&&!localInput&&state.language==='en'){const prior=englishPrefix,char=shift?value.toUpperCase():value.toLowerCase();insert(char);englishPrefix=privateField?'':(prior+char).slice(-60);return;}
     const start=editor.selectionStart;
+    if(state.comp?.pinyin)state.comp={start,raw:''};
     if(!state.comp || start!==state.comp.start+state.comp.raw.length || start!==editor.selectionEnd) state.comp={start,raw:''};
     const letter=state.language==='zh'?value.toLowerCase():value;
     const result=replaceRange(editor.value,start,editor.selectionEnd,letter);
     state.comp.raw+=letter; applyText(result);
 }
+// 只有「没有拼音组合、只剩联想候选」时，删除键才先收起联想并回到快捷工具栏，不碰输入框正文。
+// 拼音组合（含九键/本地输入）和英文候选都不在此列：删除仍是正常退格，只删最后一个字符/字母。
+function associationBarVisible(){
+  return !state.comp && state.language==='zh' && associatedWords.length>0 && (!privateField || localInput);
+}
+function dismissAssociationBar(){
+  context='';learningChain=[];associatedWords=[];
+  if(state.page==='candidates')state.page='letters';
+  if(editor===$('editor')&&$('send'))$('send').innerHTML=icon(editor.value?'send':'voice');
+  render();
+}
 // keepPanel：面板内的删除入口用。删除仍然完全走主键盘那一套（选区优先、否则删光标前一字、连删同一节奏），
 // 只是「删除」属于选字流程里的动作，删除后起点锁定照旧失效（原生 delete 也会清 anchor），但面板留着。
+// 返回 false 表示这一次删除已经收掉候选/拼音组合的边界：同一次按住连删到此为止，不越过边界去删已上屏正文。
 function deleteText(keepPanel=false) {
+  if(associationBarVisible()){dismissAssociationBar();return false;}
+  // 展开的候选面板在没有拼音、没有联想时只是一个候选列表页：删除只退回键盘工具栏。
+  if(!state.comp && state.page==='candidates'){
+    context='';learningChain=[];associatedWords=[];state.page='letters';render();return false;
+  }
   learningChain=[];
   const hadSelectionActions=state.selectionActions;
   if(keepPanel&&hadSelectionActions)releaseSelectionLock();else clearSelectionLock();
   // 先记录删除前候选栏是否可见：清空文本后必须把联想/英文候选一起刷掉，否则会留下“文字删完了候选还在”。
   const hadCandidateBar=Boolean(englishPrefix)||(state.language==='zh'&&associatedWords.length>0)||state.page==='candidates';
+  const hadComposition=Boolean(state.comp);
   context='';learningChain=[];associatedWords=[];
   if(nativeIme&&!localInput&&!state.comp){
     // 连删期间不再每个 tick 重建整键盘：只有候选栏内容确实会变化时才刷新。
     nativeIme.delete();englishPrefix=englishPrefix.slice(0,-1);
     if(hadCandidateBar||englishPrefix||hadSelectionActions)render();
-    return;
+    return true;
   }
   const result=erase(editor.value,editor.selectionStart,editor.selectionEnd);
   if(state.comp && editor.selectionStart===state.comp.start+state.comp.raw.length) { state.comp.raw=state.comp.raw.slice(0,-1); if(!state.comp.raw) state.comp=null; } else state.comp=null;
   applyText(result); render();
   if(nativeIme&&!localInput&&!state.comp)nativeIme.compose('');
   if(!state.comp && !associatedWords.length && state.page==='candidates'){state.page='letters';render();}
+  return !(hadComposition&&!state.comp);
 }
 function showPage(page) { endClipboardSplit();if(state.voice&&!(state.voice.tap&&!localInput&&['numbers','symbols'].includes(page))) cancelVoice();clipMenu=null;state.clipGroupMenu=null;state.clipConfirm=null;clearTimeout(clipHold?.timer);clipHold=null;clipDrag=null;if(clipFling){cancelAnimationFrame(clipFling);clipFling=0;}if(['letters','numbers','symbols'].includes(state.page))state.returnPage=state.page;if(page==='symbols'){const origin=['letters','numbers'].includes(state.page)?state.page:state.returnPage;if(origin!=='symbols')state.symbolReturn=origin;}state.popup=null;state.page=page;state.hidden=false;render(); }
 function showTab(name) { if(nativeIme&&name==='custom'){$('custom-panel').hidden=false;nativeSettings.showModal();return;} $('try-panel').hidden=name!=='try'; $('custom-panel').hidden=name!=='custom'; document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-selected',b.dataset.tab===name)); }
@@ -1716,7 +1770,22 @@ function startVoice(tap=false) {
   if(!moduleOn('voice')){toast('语音输入已在模块管理中关闭');return;}
   learningChain=[];
   englishPrefix='';
-  if(nativeIme){if(!nativeIme.voiceReady()){toast('语音正在准备，请稍后再试。');return;}if(state.comp)commit(state.comp.raw);state.popup=null;state.voice={phase:'loading',micReady:false,tap,local:localInput,snapshot:localInput?{text:editor.value,start:editor.selectionStart,end:editor.selectionEnd}:null};if(!tap){beginVoiceBall();voicePanelFresh=true;}reportCandidatesVisible();if(localInput)nativeIme.startLocalVoice();else nativeIme.startVoice();render();if(!tap)startVoiceLoop();return;}
+  if(nativeIme){
+    if(!nativeIme.voiceReady()){toast('语音正在准备，请稍后再试。');return;}
+    // 语音启动前先把当前拼音按第一候选收掉，并清空联想/英文/剪贴板候选：
+    // 候选框在的时候原生会按「正在打字」把语音静音，导致长按空格看似在听、实际不出字；
+    // 语音上屏后也不该再挂着一排旧候选。
+    if(state.comp){const word=currentCandidates()[0]||state.comp.raw;commit(word);if(state.comp)commit(state.comp.raw);}
+    state.comp=null;englishPrefix='';context='';learningChain=[];associatedWords=[];state.clipCandidate='';
+    referencePopup=null;referenceMatches=[];clipReference='';referenceWanted='';clearTimeout(referenceTimer);
+    if(state.page==='candidates')state.page='letters';
+    state.popup=null;
+    state.voice={phase:'loading',micReady:false,tap,local:localInput,snapshot:localInput?{text:editor.value,start:editor.selectionStart,end:editor.selectionEnd}:null};
+    if(!tap){beginVoiceBall();voicePanelFresh=true;}
+    reportCandidatesVisible();
+    if(localInput)nativeIme.startLocalVoice();else nativeIme.startVoice();
+    render();if(!tap)startVoiceLoop();return;
+  }
   // 网页端不再连接电脑语音服务：真实识别只在手机原生侧，本页固定走交互演示。
   state.comp=null; state.popup=null;
   const snapshot={text:editor.value,start:editor.selectionStart,end:editor.selectionEnd};
@@ -1752,7 +1821,7 @@ function activate(action,value='',prefix=englishPrefix) {
   if(action==='clip-search-toggle'){if(clipSearch)closeClipSearch();else openClipSearch();return;}
   if(action==='clip-search-paste'){pasteClipSearch(value);return;}
   if(action==='clip-search-keys'&&clipSearch){clipSearch.keys=!clipSearch.keys;if(clipSearch.keys)state.page='letters';render();if(clipSearch.keys&&localInput)clipSearchInput.focus({preventScroll:true});return;}
-  if(clipSearch&&localInput&&action==='enter'){if(state.comp)commit(currentCandidates()[0]||state.comp.raw);clipSearch.keys=false;state.page='letters';render();return;}
+  if(clipSearch&&localInput&&action==='enter'){if(state.comp)commit(commitTarget());clipSearch.keys=false;state.page='letters';render();return;}
   if(clipSearch&&action==='return'){closeClipSearch();return;}
   if(clipSearch&&['clip-manage-menu','snippet-add','clipboard'].includes(action))closeClipSearch();
   if(action==='context-split'){const text=clipMenu?.text;if(text&&clips.includes(text))openClipboardSplit(text);return;}
@@ -1781,9 +1850,11 @@ function activate(action,value='',prefix=englishPrefix) {
     if(action==='switcher'){nativeIme.switcher();return;}
     if(action==='clipboard')nativeIme.refreshClipboard();
     if(action==='system-paste'){clipMenu=null;render();nativeIme.importClipboard();return;}
-    if(action==='enter'&&!localInput){englishPrefix='';if(state.comp)commit(state.comp.raw);else nativeIme.enter();render();return;}
-    if(['language','twentysix','layout'].includes(action)&&state.comp)commit(state.comp.raw);
-    if(!localInput&&['select-all','copy-text','cut-text','paste-text','cursor-left','cursor-right'].includes(action)){if(state.comp)commit(state.comp.raw);nativeIme.edit(action);render();return;}
+    if(action==='enter'&&!localInput){englishPrefix='';if(state.comp)commit(commitTarget());else nativeIme.enter();render();return;}
+    if(['language','twentysix','layout'].includes(action)&&state.comp)commit(commitTarget());
+    // 光标/选区被这些动作改过之后，英文前缀已经不对应当前位置；候选必须收起，
+    // 否则点旧候选可能按旧前缀去替换别处的文字。
+    if(!localInput&&['select-all','copy-text','cut-text','paste-text','cursor-left','cursor-right'].includes(action)){if(state.comp)commit(commitTarget());englishPrefix='';nativeIme.edit(action);render();return;}
   }
   switch(action) {
     case 'english-candidate': nativeIme.completeEnglish(prefix,value);englishPrefix='';break;
@@ -1795,6 +1866,12 @@ function activate(action,value='',prefix=englishPrefix) {
     case 'candidate-mode': candidateMode=candidateMode==='words'?'characters':'words';break;
     case 'candidate-pinyin': {
       if(!state.comp)break;
+      if(state.layout==='9'&&!state.comp.pinyin&&!/[a-z]/.test(state.comp.raw)){
+        const raw=value;if(!raw)break;
+        if(nativeIme&&!localInput){state.comp={start:state.comp.start,raw,pinyin:true};nativeIme.compose(raw);applyText({text:raw,cursor:raw.length});}
+        else{applyText(replaceRange(editor.value,state.comp.start,state.comp.start+state.comp.raw.length,raw));state.comp={...state.comp,raw,pinyin:true};}
+        break;
+      }
       const head=firstSyllable(state.comp.raw);
       if(!head||head===value)break;
       const raw=value+state.comp.raw.slice(head.length);
@@ -1810,7 +1887,7 @@ function activate(action,value='',prefix=englishPrefix) {
     case 'delete': deleteText(); return;
     case 'space': if(state.comp){commit(currentCandidates()[0]);if(state.language==='en')insert(' ');}else insert(' ');break;
     case 'enter': if(state.comp) commit(state.comp.raw); else insert('\n'); break;
-    case 'language': state.comp=null;englishPrefix='';context='';learningChain=[];associatedWords=[];state.language=state.language==='zh'?'en':'zh'; state.layout='26'; break;
+    case 'language': state.comp=null;englishPrefix='';context='';learningChain=[];associatedWords=[];state.language=state.language==='zh'?'en':'zh'; state.layout=state.layout==='9'?'9':'26'; break;
     case 'shift': state.shift=state.shift?0:1; break;
     case 'split': if(state.comp&&!state.comp.raw.endsWith("'"))inputLetter("'"); break;
     case 'nine': inputLetter(value);break;
@@ -1885,7 +1962,7 @@ function activate(action,value='',prefix=englishPrefix) {
     case 'system-paste': clipMenu=null;render();if(!navigator.clipboard?.readText){openSnippet();toast('请粘贴系统剪贴板内容。');return;}navigator.clipboard.readText().then(text=>{if(!text.trim())throw Error('系统剪贴板没有文字');clips=addSnippet(clips,text);snippetUndo=null;saveSnippets();render();}).catch(()=>{openSnippet();toast('可在这里粘贴系统剪贴板内容。');});return;
     case 'layout': if(['9','26','en26'].includes(value)){state.layout=value==='en26'?'26':value;state.language=value==='en26'?'en':'zh';state.comp=null;state.page='letters';}break;
     case 'switcher': state.popup=state.popup==='switcher'?null:'switcher'; break;
-    case 'custom': showTab('custom'); state.popup=null; feedback('设置自动保存。'); break;
+    case 'custom': syncControls(); showTab('custom'); state.popup=null; feedback('设置自动保存。'); break;
     // 词典入口：手机上打开与电脑版同构的词语/错法编辑器；试用页没有该窗口时回到设置里的词库区。
     case 'lexicon': if(nativeIme?.openDictionary){nativeIme.openDictionary();return;} showTab('custom'); state.popup=null; $('lexicon-actions').hidden=false; feedback('试用页没有词典窗口，个人词库在这里导入导出。'); break;
     case 'screen-text': if(nativeIme?.toggleScreenText){nativeIme.toggleScreenText();return;} trialNotice={title:'屏幕取字',detail:'需在安卓输入法里使用：本页是键盘试用页，没有原生桥接。在真机键盘的功能菜单里点「开启截图工具」。'};trialNoticeAction='screen-text';render();return;
@@ -1990,6 +2067,18 @@ keyboard.addEventListener('pointerdown',e=>{
     gesture={id:e.pointerId,action:'candidate-scroll',x:e.clientX,scroll:row.scrollLeft,row,target:row,dragged:false};
     return;
   }
+  // 右侧剪贴板悬浮入口压在候选条上：从它起手横滑也应该翻候选，
+  // 否则用户从右边缘滑不动，会以为「jin 只有前 5 个字」。
+  const slot=source.closest('.clipboard-slot');
+  if(slot && !source.closest('.clipboard-results') && e.pointerType!=='mouse'){
+    const barRow=slot.parentElement?.querySelector('.candidate-visible');
+    if(barRow){
+      e.preventDefault();if(e.isTrusted)keyboard.setPointerCapture(e.pointerId);
+      barRow.classList.add('candidate-dragging');
+      gesture={id:e.pointerId,action:'candidate-scroll',x:e.clientX,scroll:barRow.scrollLeft,row:barRow,target:slot,dragged:false};
+      return;
+    }
+  }
   const target=source.closest('[data-action]'); if(!target) return;
   if(target.dataset.action==='split-word'&&clipboardSplit){
     e.preventDefault();keyboard.setPointerCapture(e.pointerId);
@@ -2035,8 +2124,7 @@ keyboard.addEventListener('pointerdown',e=>{
       if(selectionLocked)unlockSelection(g);
       else{rejoy(g,g.lastX,g.lastY);lockSelection(g);}
       // 锁定切换的这一瞬间给一次轻震：官方也是用触感确认"滑轨已切换成选择"。
-      if(nativeIme&&!localInput){nativeIme.haptic?.();}
-      else navigator.vibrate?.(15);
+      hapticTick();
       render();syncCursorFeedback();
     },cursorHoldDelay);
     render();
@@ -2054,11 +2142,12 @@ keyboard.addEventListener('pointerdown',e=>{
   const g={id:e.pointerId,action:target.dataset.action,value:target.dataset.value,y:e.clientY,long:false,cancel:false,hint:target.querySelector('.hint')?.textContent,target,panelDelete}; gesture=g;
   clearKeyPress();
   target.classList.add('pressed');
-  if(g.action==='delete'){g.immediate=true;deleteText(panelDelete);}
+  hapticTick();
+  if(g.action==='delete'){g.immediate=true;g.boundary=deleteText(panelDelete)===false;}
   g.timer=setTimeout(()=>{
     if(gesture!==g) return;
     if(g.action==='space'&&!state.voice?.tap) { g.long=true; startVoice(); }
-    else if(g.action==='delete') { g.long=true;scheduleRepeat(g,0); }
+    else if(g.action==='delete') { if(g.boundary)return; g.long=true;scheduleRepeat(g,0); }
     else if(g.action==='letter') {
       // 长按浮层：固定「大写 / 键帽提示 / 小写」三档，首次出现就选中中间的提示项，
       // 浮层位置让中间档压住触点（边缘按键防越界被顶回键盘内时允许偏移）。
@@ -2073,7 +2162,9 @@ keyboard.addEventListener('pointerdown',e=>{
       render();
     }
     else if(g.action==='nine'||g.action==='nine-split'){g.long=true;insert(g.value);render();}
-  },g.action==='space'?240:420);
+  // 空格长按启动语音：官方 240ms，用户反馈比右下角语音键慢；压到 180ms，
+  // 仍高于普通点按空格的时长（约 60–120ms），短按继续正常插入空格。
+  },g.action==='space'?180:420);
 });
 keyboard.addEventListener('pointermove',e=>{
   if(!gesture || gesture.id!==e.pointerId) return;
@@ -2129,7 +2220,8 @@ function scheduleRepeat(g,step){
     if(gesture!==g)return;
     // 面板内的连删：面板在按住期间被收起（点框外、改正文、宿主刷新选区）就立刻停手，不再继续删。
     if(g.panelDelete&&!state.selectionActions)return;
-    deleteText(Boolean(g.panelDelete));
+    // 删到边界（收掉联想/拼音组合清零）当次就停，按住不越过边界删已上屏正文。
+    if(deleteText(Boolean(g.panelDelete))===false)return;
     scheduleRepeat(g,step+1);
   },deleteRepeatDelay(step));
 }
@@ -2152,6 +2244,7 @@ function endGesture(e,cancelled=false) {
     g.row.classList.remove('candidate-dragging');
     if(itemHold?.fired)return;
     if(g.dragged || cancelled)candidateSuppressUntil=Date.now()+350;
+    else if(g.target?.closest?.('.clipboard-slot'))activate('clipboard-reference');
     else {const target=document.elementFromPoint(e.clientX,e.clientY)?.closest('.candidate-visible button');if(target && g.row.contains(target))activate(target.dataset.action,target.dataset.value,target.dataset.prefix);}
     return;
   }
@@ -2445,11 +2538,57 @@ const quick=[['letters','全键盘'],['numbers','数字'],['symbols','符号'],[
 $('quick-pages').innerHTML=quick.map(([id,label])=>button(label,'quick',id)).join('');
 $('quick-pages').onclick=e=>{const b=e.target.closest('button');if(b){if(b.dataset.value==='letters'){state.layout='26';state.language='zh';}showPage(b.dataset.value);}};
 function syncControls() {
-  $('clipboard-toggles').innerHTML=[['clipboardHistory','保存剪贴板记录','保留复制内容，方便找回'],['clipboardMatch','输入时引用剪贴板','拼音匹配时显示可引用的内容']].map(([id,label,hint])=>`<label class="settings-row"><span><b>${label}</b><small>${hint}</small></span><input type="checkbox" role="switch" data-setting="${id}" ${settings[id]?'checked':''}></label>`).join('');
+  // 打开键盘设置时重新读原生配置：外壳可能刚改过，键盘进程没有重载也要显示最新值。
+  if(nativeIme?.hapticConfig)try{
+    const haptic=JSON.parse(nativeIme.hapticConfig());
+    if(typeof haptic.enabled==='boolean')settings.hapticEnabled=haptic.enabled;
+    if(Number.isInteger(haptic.strength))settings.hapticStrength=haptic.strength;
+  }catch{}
+  const switchRow=(id,label,hint)=>`<label class="settings-row"><span><b>${label}</b><small>${hint}</small></span><input type="checkbox" role="switch" data-setting="${id}" ${settings[id]?'checked':''}></label>`;
+  $('haptic-settings').innerHTML=`${switchRow('hapticEnabled','按键震动','按下字母、数字、符号等按键时震动')}<label class="settings-row haptic-strength-row"><span><b>震动强度</b><small>无级调节，0 最轻，100 最强</small></span><input type="range" min="0" max="100" step="1" value="${settings.hapticStrength}" data-haptic-strength aria-label="震动强度"><output class="haptic-value">${settings.hapticStrength}</output></label>`;
+  $('input-settings').innerHTML=switchRow('smartAssociation','智能联想','上屏后按上文给出接续词，九键与 26 键同时生效');
+  $('clipboard-toggles').innerHTML=[['clipboardHistory','保存剪贴板记录','保留复制内容，方便找回'],['clipboardMatch','输入时引用剪贴板','拼音匹配时显示可引用的内容']].map(([id,label,hint])=>switchRow(id,label,hint)).join('');
 }
 $('clipboard-toggles').onchange=e=>applyToggleChange(e.target);
+$('haptic-settings').onchange=e=>{if(e.target.matches('[data-haptic-strength]')){pushHaptic();persist();}else applyToggleChange(e.target);};
+$('haptic-settings').oninput=e=>{
+  if(!e.target.matches('[data-haptic-strength]'))return;
+  settings.hapticStrength=Number(e.target.value);
+  const valueBox=e.target.closest('.haptic-strength-row').querySelector('.haptic-value');
+  if(valueBox)valueBox.textContent=settings.hapticStrength;
+  // 拖动中只试听、不写盘：写 SharedPreferences 放到松手（change），否则每个像素都落一次。
+  hapticTick(true);
+};
+$('input-settings').onchange=e=>applyToggleChange(e.target);
+// 按键触感唯一入口：原生按 amplitude 驱动马达，网页没有幅值控制，只能按时长近似。
+// force 只给强度滑杆试听，开关关闭时正常按键仍然不震。
+let lastPreviewAt=0;
+function hapticTick(force=false){
+  // force 只给强度滑杆试听：拖动时按当前档位实时震，但 60ms 节流，避免连续闷震。
+  if(force){
+    const now=performance.now();
+    if(now-lastPreviewAt<60)return;
+    lastPreviewAt=now;
+  }
+  const strength=Math.max(0,Math.min(100,Number(settings.hapticStrength)||0));
+  if(!strength)return;
+  // 有 vibrateDefault 时由原生读自己的开关，外壳改完立即生效；force 只给强度滑杆试听。
+  if(nativeIme?.vibrateDefault||nativeIme?.vibrate){
+    try{
+      if(!force&&nativeIme.vibrateDefault)nativeIme.vibrateDefault();
+      else nativeIme.vibrate(strength);
+      return;
+    }catch{}
+  }
+  // 旧版原生桥只有 haptic()（无强度），回退保持「至少有反馈」。
+  if(nativeIme?.haptic){try{nativeIme.haptic();}catch{}return;}
+  if(!force&&!settings.hapticEnabled)return;
+  navigator.vibrate?.(8+Math.round(strength*0.22));
+}
+function pushHaptic(){try{nativeIme?.setHapticConfig?.(settings.hapticEnabled,settings.hapticStrength);}catch{}}
 function applyToggleChange(input){
   if(input.dataset.setting)settings[input.dataset.setting]=input.checked;
+  if(input.dataset.setting==='hapticEnabled')pushHaptic();
   persist();render();feedback('功能设置已保存，键盘尺寸保持固定。');
 }
 function downloadLexicon(text,name,type){const url=URL.createObjectURL(new Blob([text],{type}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
@@ -2473,7 +2612,7 @@ new ResizeObserver(()=>paintReferenceHighlight()).observe($('snippet-content'));
 new ResizeObserver(()=>paintClipboardReference()).observe(keyboard);
 $('snippet-split').onclick=()=>{
   if(state.voice)return;
-  if(localInput===$('snippet-content')&&state.comp){commit(currentCandidates()[0]||state.comp.raw);if(state.comp)commit(state.comp.raw);}
+  if(localInput===$('snippet-content')&&state.comp){commit(commitTarget());if(state.comp)commit(state.comp.raw);}
   openClipboardSplit($('snippet-content').value,true);
 };
 snippetDialog.addEventListener('cancel',e=>{if(quoteEditor){e.preventDefault();finishClipboardEditor(false);}});
@@ -2481,7 +2620,7 @@ $('snippet-form').onsubmit=e=>{
   e.preventDefault();
   if(quoteEditor){finishClipboardEditor(true);return;}
   try{
-    if(localInput&&state.comp){commit(currentCandidates()[0]||state.comp.raw);if(state.comp)commit(state.comp.raw);}
+    if(localInput&&state.comp){commit(commitTarget());if(state.comp)commit(state.comp.raw);}
     const value=$('snippet-content').value;
     if(snippetEdit.tab==='clipboard'){
       const list=clips,index=snippetEdit.index<0?-1:list.indexOf(snippetEdit.original);
@@ -2522,6 +2661,8 @@ if(nativeIme){
   globalThis.voxfixSelectionReleased=()=>{
     if(localInput)return;
     if(gesture?.action==='cursor-gesture')dropGesture();else nativeIme.gestureEnd?.();
+    // 宿主把光标挪到别处后，旧英文前缀/联想都指向旧位置，先收掉再按新位置画。
+    englishPrefix='';state.comp=null;context='';learningChain=[];associatedWords=[];
     clearSelectionLock();state.cursorDrag=null;cursorFeedback.visible=false;render();
   };
   // 宿主自己长按选中的文字：那里本来就有固定起点，按「已锁定」处理。
@@ -2562,6 +2703,46 @@ if(nativeIme){
     inputType=type;
     if(previousLearning!==noPersonalizedLearning)syncClipboardReference();
     if(wasSplit)render();
+  };
+  /**
+   * 实体键盘 / 电脑投屏的按键入口（原生 VoxFixImeService.onKeyDown 送进来）。
+   * 和软键盘共用 inputLetter / activate：拼音组合、英文补全、标点、候选、学习都走同一条路，
+   * 键盘上能打出来的东西，电脑键盘打出来也一样。
+   */
+  const hardwareMarks={'?':'？','!':'！',';':'；',':':'：'};
+  globalThis.voxfixHardwareKey=(kind,value='')=>{
+    switch(kind){
+      case 'letter':{
+        const upper=value!==value.toLowerCase();
+        // Shift+字母：中文态直接上屏大写英文，不进拼音（电脑输入法的习惯）。
+        if(upper&&state.language==='zh'&&!state.comp){insert(value);render();return;}
+        inputLetter(upper?value.toLowerCase():value,upper);render();return;
+      }
+      case 'digit':{
+        // 拼音组合中数字选候选；没有这一段候选就什么都不做，别把 9 当成正文打进去。
+        if(state.comp){const word=currentCandidates()[Number(value)-1];if(word)commit(word);render();return;}
+        insert(value);render();return;
+      }
+      case 'char':{
+        const zh=state.language==='zh';
+        if(state.comp&&value==="'"){activate('split');return;}
+        if(value===','){insert(zh?settings.comma:',');render();return;}
+        if(value==='.'){insert(zh?settings.period:'.');render();return;}
+        insert(zh?(hardwareMarks[value]||value):value);render();return;
+      }
+      case 'text':{
+        // 投屏通道把整段文字送进来（电脑输入法已经组好的中文）：先收掉本机拼音组合，再原样上屏，
+        // 否则会先上屏本机候选、再把这段文字接在后面，变成两遍。
+        if(state.comp){state.comp=null;englishPrefix='';nativeIme.compose('');}
+        insert(value);render();return;
+      }
+      case 'escape':{
+        if(state.comp){activate('clear-pinyin');return;}
+        if(state.page!=='letters'&&!state.popup){state.page='letters';render();return;}
+        activate('dismiss-popup');return;
+      }
+      default:activate(kind); // space / enter / delete / language
+    }
   };
   globalThis.voxfixVoiceDone=message=>{exitVoice();if(message)toast(message);};
   globalThis.voxfixVoiceTyping=paused=>{if(state.voice?.tap){state.voice.typingPaused=Boolean(paused);paintVoice();}};

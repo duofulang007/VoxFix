@@ -92,7 +92,7 @@ try{
     assert.equal(await page.evaluate(()=>calls.filter(row=>row[0]==='screenshot-settings').length),1);
   });
   await check('image search reclaims the removed emoji header space',async({page,click})=>{
-    await click('emoji');assert.equal(await page.locator('.emoji-top').count(),0);
+    await page.locator('#quick-pages [data-value="emoji"]').evaluate(button=>button.click());assert.equal(await page.locator('.emoji-top').count(),0);
     assert(await page.getByRole('searchbox',{name:'搜索表情包'}).isVisible());
     assert(await page.locator('.emoji-body').evaluate(node=>node.clientHeight>275));
   });

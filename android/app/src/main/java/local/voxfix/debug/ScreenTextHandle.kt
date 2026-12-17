@@ -94,6 +94,9 @@ internal class ScreenTextHandle(private val context: Context, private val captur
     private var shakeX = 0f
     private var shakeAnim: ValueAnimator? = null
     private var hintUntil = 0L
+    private var notice: android.widget.TextView? = null
+    private var noticeParams: WindowManager.LayoutParams? = null
+    private var noticeToken = 0
     private var companionWasUp = false
     private var beatPulse = 0f
     private var beatAnim: ValueAnimator? = null
@@ -330,15 +333,11 @@ internal class ScreenTextHandle(private val context: Context, private val captur
             start()
         }
     }
-    private fun companionUp(): Boolean {
-        val beat = prefs.getLong("pc.beat", 0L)
-        return beat > 0 && android.os.SystemClock.elapsedRealtime() - beat < 15_000
-    }
+    private fun companionUp(): Boolean = PcSyncPrefs.snapshot(context).connected
     private fun companionStatus(): String? {
-        if (!companionUp()) return "电脑未连"
-        val transport = prefs.getString("pc.transport", "").orEmpty()
-        val clip = prefs.getString("pc.clip", "0") == "1"
-        return "电脑已连 · " + (if (transport == "usb") "USB" else "Wi-Fi") + if (clip) "" else " · 剪贴板未启"
+        val status = PcSyncPrefs.snapshot(context)
+        if (!status.connected) return "电脑未连"
+        return status.companionLabel(PcSyncPrefs.enabled(context))
     }
     private fun updateStatus() {
         if (!expanded) return
@@ -379,6 +378,79 @@ internal class ScreenTextHandle(private val context: Context, private val captur
         hint.alpha = 0f
         hint.visibility = View.INVISIBLE
     }
+
+    /**
+     * 弧柄旁的临时提示（独立于展开面板，收起态也能看到）。
+     * 只读不拦截触摸，2.6 秒后淡出移除；HyperOS 吞后台 Toast 时靠它给出连接结果。
+     */
+    fun showNotice(text: String): Boolean {
+        if (!attached) return false
+        val view = notice ?: runCatching {
+            android.widget.TextView(context).apply {
+                setTextColor(0xffffffff.toInt()); textSize = 12.5f; gravity = Gravity.CENTER
+                setPadding(dp(11), dp(6), dp(11), dp(6)); maxLines = 2
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = dp(10).toFloat(); setColor(0xe622262b.toInt())
+                }
+                elevation = dp(4).toFloat()
+            }.also {
+                val p = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                    PixelFormat.TRANSLUCENT
+                )
+                p.gravity = Gravity.TOP or Gravity.START
+                notice = it; noticeParams = p
+            }
+        }.getOrNull() ?: return false
+        val p = noticeParams ?: return false
+        view.text = text
+        view.measure(
+            View.MeasureSpec.makeMeasureSpec(dp(240), View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val metrics = windows.currentWindowMetrics
+        val bounds = metrics.bounds
+        val bars = metrics.windowInsets.getInsetsIgnoringVisibility(
+            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+        )
+        val w = view.measuredWidth.coerceAtMost(dp(240))
+        val h = view.measuredHeight.coerceAtLeast(dp(28))
+        val anchorY = if (expanded && progress > .5f) centerY else params.y + dp(32)
+        val rawX = if (right) bounds.width() - w - dp(36) else dp(36)
+        p.x = rawX.coerceIn(bars.left + dp(4), (bounds.width() - bars.right - w - dp(4)).coerceAtLeast(bars.left + dp(4)))
+        p.y = (anchorY - h / 2).coerceIn(
+            bars.top + dp(8),
+            (bounds.height() - bars.bottom - h - dp(8)).coerceAtLeast(bars.top + dp(8))
+        )
+        view.alpha = 0f
+        try {
+            if (view.parent == null) windows.addView(view, p) else windows.updateViewLayout(view, p)
+        } catch (_: Exception) { return false }
+        view.animate().cancel()
+        view.animate().alpha(1f).setDuration(140).start()
+        val token = ++noticeToken
+        main.postDelayed({
+            if (token != noticeToken) return@postDelayed
+            view.animate().cancel()
+            view.animate().alpha(0f).setDuration(220).withEndAction {
+                if (token == noticeToken && view.parent != null) runCatching { windows.removeViewImmediate(view) }
+            }.start()
+        }, 2600)
+        return true
+    }
+
+    private fun hideNotice() {
+        noticeToken++
+        notice?.let { view ->
+            view.animate().cancel()
+            if (view.parent != null) runCatching { windows.removeViewImmediate(view) }
+        }
+        notice = null; noticeParams = null
+    }
     private fun startSpin() {
         spin?.cancel()
         spin = ValueAnimator.ofFloat(0f, 360f).apply {
@@ -401,7 +473,7 @@ internal class ScreenTextHandle(private val context: Context, private val captur
     }
     fun dismiss() {
         main.removeCallbacks(hold); gesture.end(); animation?.cancel()
-        wirelessAnim?.cancel(); shakeAnim?.cancel(); beatAnim?.cancel(); stopSpin(); hideHint()
+        wirelessAnim?.cancel(); shakeAnim?.cancel(); beatAnim?.cancel(); stopSpin(); hideHint(); hideNotice()
         main.removeCallbacks(tick)
         wirelessObserver?.let { AdbWireless.stop(context, it) }; wirelessObserver = null
         root.alpha = 0f

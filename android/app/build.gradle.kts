@@ -1,11 +1,11 @@
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 
 // 版本单一来源：defaultConfig 与 APK 命名、发版 manifest.json 都引用它。
-// 0.5.4：稳定性补丁——外壳改 singleTask（外部反复拉起不再堆多个 HomeActivity）；
-//        内存紧张时（RUNNING_LOW/CRITICAL）主动释放 229MB 语音模型。
+// 0.5.5：九键完整链路（整句组合、左侧拼音联动、T9 英文）、模糊音纠错、
+//        按键震动开关与 0-100 无级强度。
 // 记住：已发布的版本号不能复用，改任何代码都要递增 appVersionCode。
-val appVersionName = "0.5.4"
-val appVersionCode = 9
+val appVersionName = "0.5.5"
+val appVersionCode = 10
 android {
     namespace = "local.voxfix.debug"
     compileSdk = 35

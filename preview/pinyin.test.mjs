@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {setPinyinData,pinyinCandidates,nineCandidates,loadPinyin,setPhraseOptions,phraseSearch,associationCandidates,pinyinConsumed} from './pinyin.mjs';
+import {setPinyinData,pinyinCandidates,nineCandidates,ninePinyinOptions,loadPinyin,setPhraseOptions,phraseSearch,associationCandidates,pinyinConsumed} from './pinyin.mjs';
 setPinyinData(JSON.parse(fs.readFileSync(new URL('./pinyin-data.json',import.meta.url),'utf8')));
 assert.ok(pinyinCandidates('NIHAO').includes('你好'));
 assert.ok(pinyinCandidates('jianpan').includes('键盘'));
@@ -39,6 +39,14 @@ assert.ok(nineCandidates('64426').includes('你好'));
 assert.ok(nineCandidates("64'426").includes('你好'));
 assert.equal(nineCandidates('64',9).length,9);
 assert.deepEqual(nineCandidates('0'),[]);
+// 长数字串必须继续出中文：超过单个词的拼音长度时用整句组合，不能退回数字上屏。
+assert.equal(nineCandidates('6442664426')[0],'你好你好','九键长串要组合成整句');
+assert(nineCandidates('6442664426').every(word=>/^[\u3400-\u9fff]+$/.test(word)),'九键长串候选不能是数字');
+// 左侧拼音联动：64426 的首个可行拼音是 ni hao。
+assert.equal(ninePinyinOptions('64426')[0].code,'nihao');
+assert.deepEqual(ninePinyinOptions('0'),[]);
+// 模糊音纠错：漏打 h 也要能纠回「中国」。
+assert(pinyinCandidates('zongguo').includes('中国'),'模糊音 z/zh 纠错');
 globalThis.fetch=async path=>({json:async()=>JSON.parse(fs.readFileSync(new URL(path,import.meta.url),'utf8'))});
 await loadPinyin();
 setPhraseOptions(['我明天联系你'],['quotes','running']);

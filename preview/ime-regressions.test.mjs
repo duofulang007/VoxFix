@@ -91,7 +91,7 @@ try{
   await check('partial candidate preserves unconsumed pinyin',async({page,click})=>{for(const l of 'NIHAOQ')await click('letter',l);await click('candidate','你好');assert(await page.evaluate(()=>calls.some(c=>c[0]==='commit'&&c[1]==='你好')));assert(await page.evaluate(()=>calls.some(c=>c[0]==='compose'&&c[1]==='q')));await page.evaluate(()=>voxfixClearComposition(true));assert(await page.locator('[data-action="candidate"]').count());});
   await check('local partial commit preserves text and popup space',async({page,click,local})=>{await local();for(const l of 'NIHAOQ')await click('letter',l);await click('candidate','你好');assert.equal(await page.locator('#snippet-content').inputValue(),'你好q');const editor=await page.locator('#ime-local-editor').boundingBox(),key=await page.locator('.key').first().boundingBox(),input=await page.locator('#snippet-content').boundingBox();assert(input.height>=60);assert(editor.y+editor.height<key.y);});
   await check('local voice final result and draft survive input switch',async({page,key,local})=>{await local();await page.locator('#snippet-content').fill('前原文后');await page.locator('#snippet-content').evaluate(e=>e.setSelectionRange(1,3));const r=await key('space').boundingBox();await page.mouse.move(r.x+r.width/2,r.y+r.height/2);await page.mouse.down();await page.waitForTimeout(500);assert(await page.locator('#snippet-form button[type=submit]').isDisabled());await page.evaluate(()=>voxfixVoiceText('你好'));await page.mouse.up();await page.evaluate(()=>{voxfixVoiceText('你好。');voxfixVoiceDone('');});assert.equal(await page.locator('#snippet-content').inputValue(),'前你好。后');assert(await page.locator('#snippet-form button[type=submit]').isEnabled());await page.evaluate(()=>voxfixReset());await local();assert.equal(await page.locator('#snippet-content').inputValue(),'前你好。后');});
-  await check('tool paths and night keep touchable keys',async({page,click})=>{for(let i=0;i<3;i++){await click('night');for(const action of ['numbers','symbols']){await click(action);if(action==='symbols'){await click('symbol-category','网址');await click('symbol-back');}}await click('letters');for(const action of ['menu','layouts','emoji','clipboard']){await click(action);await click('return');}assert.equal(await page.locator('[data-action="letter"]').count(),26);}await page.screenshot({path:new URL('../.android/priority-browser.png',import.meta.url).pathname.replace(/^\/([A-Za-z]:)/,'$1')});});
+  await check('tool paths and night keep touchable keys',async({page,click})=>{for(let i=0;i<3;i++){await click('night');for(const action of ['numbers','symbols']){await click(action);if(action==='symbols'){await click('symbol-category','网址');await click('symbol-back');}}await click('letters');for(const action of ['menu','layouts','clipboard']){await click(action);await click('return');}assert.equal(await page.locator('[data-action="letter"]').count(),26);}await page.screenshot({path:new URL('../.android/priority-browser.png',import.meta.url).pathname.replace(/^\/([A-Za-z]:)/,'$1')});});
   await check('storage failure retains unsaved draft and old list',async({page,local})=>{await local();await page.locator('#snippet-content').fill('不能丢失的草稿');await page.evaluate(()=>{const original=Storage.prototype.setItem;Storage.prototype.setItem=function(key,value){if(key==='voxfix-snippets-v1')throw new DOMException('Storage full','QuotaExceededError');return original.call(this,key,value);};});await page.locator('#snippet-form button[type=submit]').click();assert(await page.locator('#ime-local-editor').isVisible());assert.equal(await page.locator('#snippet-content').inputValue(),'不能丢失的草稿');assert(await page.locator('#snippet-error').textContent());await page.locator('#snippet-cancel').click();assert.equal(await page.locator('.clip-text').count(),0);});
   // ---- 2026-10-11 第二轮修复的回归：删除加速、语音光标、剪贴板关闭/确认、分组、工具栏 ----
   await check('delete hold accelerates instead of a fixed interval',async({page,key})=>{
@@ -240,13 +240,19 @@ try{
     assert(await page.locator('#keyboard [data-action="clip-group-add"]').isVisible(),'分组行里应有新分组入口');
     assert(await page.locator('#keyboard [data-action="snippet-add"]').isVisible(),'常用语页应有添加常用语入口');
   });
-  await check('clearing the text also clears stale candidates',async({page,click})=>{
+  await check('candidate bar dismisses before text is deleted',async({page,click})=>{
+    const deletes=()=>page.evaluate(()=>calls.filter(c=>c[0]==='delete').length);
     for(const l of 'NI')await click('letter',l);
     await click('candidate','你');
     assert(await page.locator('[data-action="association-candidate"]').count(),'提交后应出现联想候选');
+    const before=await deletes();
     await click('delete');
-    assert.equal(await page.locator('[data-action="association-candidate"]').count(),0,'文本删完后联想候选必须清空');
+    assert.equal(await page.locator('[data-action="association-candidate"]').count(),0,'第一次删除收起联想候选栏');
     assert.equal(await page.locator('.candidate-bar').count(),0);
+    assert.equal(await page.locator('#keyboard .toolbar').count(),1,'收起候选栏后恢复快捷工具栏');
+    assert.equal(await deletes(),before,'候选栏出现时删除不得触发原生 delete 删掉已输入文字');
+    await click('delete');
+    assert.equal(await deletes(),before+1,'候选栏收起后的下一次删除才走原生删除');
   });
   await check('existing toolbar is reorderable by long-press drag',async({page})=>{
     const order=nodes=>nodes.map(n=>n.dataset.action==='toolbar-custom'?n.dataset.value:n.dataset.action);
@@ -281,7 +287,7 @@ try{
     assert(await page.evaluate(()=>calls.some(c=>c[0]==='commit'&&c[1]==='候选栏内容')));
   });
   await check('smile opens only image search without the old tab row',async({page,click})=>{
-    await click('emoji');assert(await page.getByRole('searchbox',{name:'搜索表情包'}).isVisible());
+    await page.locator('#quick-pages [data-value="emoji"]').evaluate(button=>button.click());assert(await page.getByRole('searchbox',{name:'搜索表情包'}).isVisible());
     assert.equal(await page.locator('.emoji-top,.emoji-grid,[data-action="emoji-tab"]').count(),0);
     await click('return');assert.equal(await page.locator('[data-action="letter"]').count(),26);
   });

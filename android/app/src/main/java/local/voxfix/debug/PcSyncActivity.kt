@@ -24,7 +24,6 @@ import local.voxfix.debug.ui.VxSwitch
 class PcSyncActivity : Activity() {
     private lateinit var palette: Palette
     private lateinit var statusPill: TextView
-    private lateinit var transportValue: TextView
     private lateinit var addressValue: TextView
     private lateinit var clipboardValue: TextView
     private lateinit var beatValue: TextView
@@ -42,7 +41,6 @@ class PcSyncActivity : Activity() {
         super.onCreate(state)
         palette = VoxFixTheme.palette(this)
         statusPill = VoxFixUi.pill(this, palette, "未连接")
-        transportValue = valueText()
         addressValue = valueText()
         clipboardValue = valueText()
         beatValue = valueText()
@@ -52,10 +50,8 @@ class PcSyncActivity : Activity() {
             status.addView(VoxFixUi.head(this, palette, "连接状态", "电脑端每 5 秒心跳"))
             status.addView(VoxFixUi.row(
                 this, palette, "电脑端",
-                desc = "拔线、换网或电脑休眠都会自动断开",
                 trailing = statusPill
             ))
-            status.addView(valueRow("连接方式", "USB 或 Wi-Fi，由电脑端上报", transportValue))
             status.addView(valueRow("电脑地址", "电脑端每次连接都会上报", addressValue))
             status.addView(valueRow("剪贴板监听", "CopyQ 标签监听是否就绪", clipboardValue))
             status.addView(valueRow("最近心跳", "超过 15 秒即视为断开", beatValue, divider = false))
@@ -90,7 +86,10 @@ class PcSyncActivity : Activity() {
             help.addView(VoxFixUi.head(this, palette, "运行伴生工具", "tools/copyq_phone_sync.bat"))
             help.addView(VoxFixUi.note(
                 this, palette,
-                "电脑端运行 tools/copyq_phone_sync.bat，走 USB 调试或无线调试均可。\n" +
+                "电脑端运行 tools/copyq_phone_sync.bat。连接方式：\n" +
+                    "· USB：数据线 + USB 调试（电脑无需联网）\n" +
+                    "· 有线网络：电脑插网线，手机开 Wi-Fi（走无线调试）\n" +
+                    "· Wi-Fi：电脑与手机用同一无线网络（走无线调试）\n" +
                     "只有你在 CopyQ 里手动加到「手机文本」「手机图片」标签的条目才会推到手机；" +
                     "电脑上随手复制的内容不会进来。\n" +
                     "手机复制到电脑由 scrcpy 负责，这里的开关只影响电脑 → 手机。"
@@ -144,11 +143,7 @@ class PcSyncActivity : Activity() {
     private fun renderStatus() {
         val status = PcSyncPrefs.snapshot(this)
         val receiving = PcSyncPrefs.enabled(this)
-        statusPill.text = when {
-            !receiving -> "已关闭接收"
-            status.connected -> "已连接"
-            else -> "未连接"
-        }
+        statusPill.text = status.summaryLabel(receiving)
         val background = when {
             !receiving -> palette.warningSoft
             status.connected -> palette.successSoft
@@ -160,9 +155,9 @@ class PcSyncActivity : Activity() {
             else -> palette.textSecondary
         })
         statusPill.background = VoxFixTheme.round(background, dp(20).toFloat())
-        transportValue.text = status.transportLabel
         addressValue.text = status.addresses.ifBlank { "未上报" }
         clipboardValue.text = when {
+            !receiving -> "已关闭接收"
             !status.connected -> "—"
             status.clipboardReady -> "正常"
             else -> "未就绪"

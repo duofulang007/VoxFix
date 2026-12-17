@@ -1,17 +1,8 @@
 package local.voxfix.debug
 
 import android.Manifest
-import android.graphics.Canvas
-import android.graphics.ColorFilter
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.PixelFormat
-import android.graphics.RectF
-import android.graphics.drawable.Drawable
 import android.os.SystemClock
-import android.text.TextUtils
 import android.view.Gravity
-import android.widget.PopupWindow
 import android.widget.FrameLayout
 import android.widget.TextView
 import android.view.KeyCharacterMap
@@ -58,13 +49,15 @@ open class VoxFixImeService : InputMethodService() {
     @Volatile private var engine: DesktopSpeechEngine? = null
     @Volatile private var web: WebView? = null
     @Volatile private var microphoneCapture: PcmCapture? = null
-    private var clipHint: PopupWindow? = null
+    private val clipHint by lazy { ClipboardHintPopup(this, { web }, { keyboardHeightPx }) { shown } }
     /** 最近一次 resize() 请求的键盘像素高度。标签定位只认它，不认 view.height：
      *  网页在同一帧里先调 clipHint() 再调 resize()，此时 layoutParams 刚改、layout 还没跑，
      *  view.height 是旧值，拿它定位标签会差一整轮键盘高度。 */
     private var keyboardHeightPx = 0
     @Volatile private var inputGeneration = 0L
     @Volatile private var shown = false
+    /** 前端页面已就绪（bridge.ready() 到过一次）。实体键只在这之后才接管，避免页面还在加载时被吞掉。 */
+    @Volatile private var pageReady = false
     @Volatile private var busy = false
     @Volatile private var destroyed = false
     private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
@@ -135,6 +128,11 @@ open class VoxFixImeService : InputMethodService() {
     /** 这一轮静音是不是用户打字引起的；语音自己写字不会置位，避免被残留的联想候选卡住。 */
     private var voiceTyping = false
     /**
+     * 语音刚启动的这一小段：用户明确按下语音键/长按空格，不能被上一轮的「打字静音」
+     * 或收组合时的选区回调重新静音。收到第一帧采样后清除。
+     */
+    private var voiceStarting = false
+    /**
      * 候选框是否显示（拼音候选 / 联想候选 / 英文候选 / 候选面板）。选完第一个候选后输入框已经没有
      * composing，但联想候选框还在——只按 composing 判断会提前恢复收音，把接着说的话打到候选里。
      */
@@ -197,6 +195,9 @@ open class VoxFixImeService : InputMethodService() {
                         } }
                     }
                 } catch (error: Throwable) { ready.close(); throw error }
+                // 旧种子词的 2 次记录会被当成“学过”顶到候选最前；一次性降回 1。
+                try { lexicon.normalizeSeedHits() }
+                catch (error: Throwable) { Log.w("VoxFix", "PERSONAL_SEED_HITS_DEFERRED", error) }
                 // Seed the dictionary file once (desktop words + words added by hand).
                 try { VoiceDictionaryStore.ensure(this@VoxFixImeService, lexicon) }
                 catch (error: Throwable) { Log.w("VoxFix", "VOICE_DICTIONARY_SEED_DEFERRED", error) }
@@ -323,6 +324,7 @@ open class VoxFixImeService : InputMethodService() {
     private fun destroyKeyboardView() {
         val view = web ?: return
         web = null
+        pageReady = false
         (view.parent as? ViewGroup)?.removeView(view)
         view.removeJavascriptInterface("VoxFixIme")
         view.destroy()
@@ -332,69 +334,11 @@ open class VoxFixImeService : InputMethodService() {
         if (web === view && shown && view.isShown) view.dispatchWindowVisibilityChanged(View.VISIBLE)
     }
 
-    /**
-     * 「来自剪贴板」标签。官方小米版把它做成挂在 IME 窗口上的独立 popup 窗口，浮在键盘上沿之上：
-     * K60 实测 window frame [0,1870][576,1971]、ty=APPLICATION_PANEL、fl=NOT_FOCUSABLE NOT_TOUCHABLE，
-     * 可见标签 126.3×28.86 CSS、左贴屏幕边、底部贴着候选条上沿那条线。
-     * 关键：它不占键盘高度。画在 WebView 里会把键盘撑高 29dp，宿主输入框随之被顶掉 29dp 空间。
-     */
-    private fun hideClipHint() {
-        clipHint?.let { if (it.isShowing) it.dismiss() }
-        clipHint = null
-    }
+    private fun hideClipHint() = clipHint.hide()
 
-    private fun showClipHint(label: String) {
-        val view = web
-        if (!shown || label.isEmpty() || view == null || !view.isShown) { hideClipHint(); return }
-        clipHint?.takeIf { it.isShowing }?.let { popup ->
-            if ((popup.contentView as? TextView)?.text?.toString() == label) { repositionClipHint(); return }
-            hideClipHint()
-        }
-        val density = resources.displayMetrics.density
-        val pillHeight = (PILL_HEIGHT_DP * density).toInt()
-        val pill = TextView(this).apply {
-            setTextColor(0xff000000.toInt())
-            textSize = PILL_TEXT_SP
-            gravity = Gravity.CENTER
-            includeFontPadding = false
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            val horizontal = (PILL_PADDING_X_DP * density).toInt()
-            setPadding(horizontal, 0, horizontal, 0)
-            minWidth = (PILL_MIN_WIDTH_DP * density).toInt()
-            maxWidth = ((screenWidthDp() - 24).coerceAtLeast(160) * density).toInt()
-            text = label
-            background = ClipHintBackground(4f * density, CLIP_HINT_FILL, CLIP_HINT_BORDER, density)
-        }
-        val popup = PopupWindow(pill, ViewGroup.LayoutParams.WRAP_CONTENT, pillHeight).apply {
-            isFocusable = false
-            isTouchable = false
-            setBackgroundDrawable(null)
-            elevation = 0f
-            inputMethodMode = PopupWindow.INPUT_METHOD_NOT_NEEDED
-        }
-        clipHint = popup
-        // 从 WebView 底边（= 屏幕底边）往上推「键盘高度 + 标签高度」：标签底边正好压在键盘上沿，
-        // 与官方 window frame 一致（K60：标签 [0,1870][576,1971] px，键盘上沿 1971 px）。
-        popup.showAsDropDown(view, 0, clipHintOffset())
-    }
+    private fun showClipHint(label: String) = clipHint.show(label)
 
-    /** 标签锚在 WebView 底边，向上偏移「键盘高度 + 标签高度」。 */
-    private fun clipHintOffset(): Int {
-        val density = resources.displayMetrics.density
-        val pillHeight = (PILL_HEIGHT_DP * density).toInt()
-        val keyboard = if (keyboardHeightPx > 0) keyboardHeightPx else (web?.height ?: 0)
-        return -(keyboard + pillHeight)
-    }
-
-    private fun screenWidthDp(): Int = (resources.displayMetrics.widthPixels / resources.displayMetrics.density).toInt()
-
-    /** 另一侧：标签已弹出但键盘高度变了（面板切换、候选行增减）时，只挪位置不重建窗口。 */
-    private fun repositionClipHint() {
-        val view = web ?: return
-        val popup = clipHint?.takeIf { it.isShowing } ?: return
-        popup.update(view, 0, clipHintOffset(), ViewGroup.LayoutParams.WRAP_CONTENT, popup.height)
-    }
+    private fun repositionClipHint() = clipHint.reposition()
 
     companion object {
         /** The screenshot translator runs in the accessibility service but shares this process,
@@ -412,61 +356,16 @@ open class VoxFixImeService : InputMethodService() {
         }
 
         /**
-         * K60 实测官方标签：可见 126.3×28.86 CSS。
-         * 19.4 是从官方墨迹反推的：官方 ink 宽 94.57、高 17.14 CSS，我们 20sp 量到 97.43/17.71，
-         * 长宽两个方向都恰差 3%（= 720 基准的 34 单位 × 0.5714），所以官方字号是 19.4 而不是 20。
-         * 12.1 是「文字推进框」到边的距离——肉眼量的 15.71 是**墨迹**起点，已经含了 1px 描边
-         * 和汉字两侧各 ~2.6px 的字面留白，照抄 15.71 会让标签胖 7dp。
+         * 投屏服务端（scrcpy 补丁）直推整段文字：只走 InputConnection，不写剪贴板。
+         * 这样电脑输入法组好的中文能上屏，又不会把每个字灌进剪贴板历史。
          */
-        private const val PILL_HEIGHT_DP = 28.86f
+        fun injectText(text: String) {
+            instance?.receiveInjectedText(text)
+        }
+
         /** 打完一个字后先静默这么久再恢复收音，避免词与词之间的空隙把半句话录进新段。 */
         private const val VOICE_RESUME_DELAY_MS = 400L
-        /** 打字收尾把草稿锁定之后，那一段的正式定稿在多长时间内到货就丢掉（过了就当新话照常上屏）。 */
-        private const val PILL_TEXT_SP = 19.4f
-        private const val PILL_PADDING_X_DP = 12.1f
-        private const val PILL_MIN_WIDTH_DP = 126.3f
-        private const val CLIP_HINT_FILL = 0xfff4f6f9.toInt()
         private const val CLIP_HINT_BORDER = 0xffdddee2.toInt()
-    }
-
-    /** 只描上、左、右三边的圆角矩形：官方标签底边压在候选条上沿的 1px 线上，自己不带下边。 */
-    private class ClipHintBackground(
-        private val radius: Float,
-        fillColor: Int,
-        strokeColor: Int,
-        strokeWidth: Float,
-    ) : Drawable() {
-        private val outline = Path()
-        private val corner = RectF()
-        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fillColor; style = Paint.Style.FILL }
-        private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = strokeColor; style = Paint.Style.STROKE; this.strokeWidth = strokeWidth
-        }
-
-        override fun draw(canvas: Canvas) {
-            // Drawable 没有 width/height，尺寸只从 bounds 里取；描边按半宽内缩，外沿正好落在 bounds 边上。
-            val box = bounds
-            val inset = stroke.strokeWidth / 2f
-            val left = box.left + inset
-            val top = box.top + inset
-            val right = box.right - inset
-            val bottom = box.bottom.toFloat()
-            outline.reset()
-            outline.moveTo(left, bottom)
-            outline.lineTo(left, top + radius)
-            corner.set(left, top, left + radius * 2, top + radius * 2)
-            outline.arcTo(corner, 180f, 90f, false)
-            outline.lineTo(right - radius, top)
-            corner.set(right - radius * 2, top, right, top + radius * 2)
-            outline.arcTo(corner, 270f, 90f, false)
-            outline.lineTo(right, bottom)
-            canvas.drawPath(outline, fill)
-            canvas.drawPath(outline, stroke)
-        }
-
-        override fun setAlpha(alpha: Int) { fill.alpha = alpha; stroke.alpha = alpha }
-        override fun setColorFilter(colorFilter: ColorFilter?) { fill.colorFilter = colorFilter; stroke.colorFilter = colorFilter }
-        @Deprecated("Deprecated in Java") override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
     private fun script(code: String) { web?.evaluateJavascript(code, null) }
@@ -564,6 +463,7 @@ open class VoxFixImeService : InputMethodService() {
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         shown = true
+        hardwareKeys.resetTrace()
         startKeyboard(info, restarting)
         // Warm in the background while the person starts typing: by the time a long press
         // lands, the recognizer is loaded and the first draft arrives on schedule.
@@ -594,6 +494,45 @@ open class VoxFixImeService : InputMethodService() {
     override fun onViewClicked(focusChanged: Boolean) {
         super.onViewClicked(focusChanged)
         if (shown && searchInputActive) focusHostEditor()
+    }
+
+    private val hardwareKeys by lazy {
+        HardwareKeyRouter(
+            context = this,
+            web = { web },
+            canAccept = { shown && !destroyed && web != null && pageReady && currentInputConnection != null },
+            status = { "shown=$shown ready=$pageReady" },
+        )
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
+        hardwareKeys.onKeyDown(event) || super.onKeyDown(keyCode, event)
+
+    /**
+     * 投屏通道把整段文字当「按键」送进来的老写法（`ACTION_MULTIPLE` + characters）。
+     * 电脑输入法组好的中文只能这样过桥：既不是 keyCode，也不在 unicodeChar 里。
+     */
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onKeyMultiple(keyCode: Int, repeatCount: Int, event: KeyEvent): Boolean =
+        hardwareKeys.onKeyMultiple(event) || super.onKeyMultiple(keyCode, repeatCount, event)
+
+    // 按下时被接管的键，抬起也要一起接管：否则宿主会收到一个孤立 key up，部分应用据此改状态。
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        hardwareKeys.onKeyUp(keyCode) || super.onKeyUp(keyCode, event)
+
+    /**
+     * 电脑输入法组好的整段文字（投屏服务端用广播直推）。键盘弹着就走前端同一条链路，
+     * 键盘没弹就直接写宿主的 InputConnection——两种情况都不碰剪贴板。
+     */
+    internal fun receiveInjectedText(text: String) {
+        if (text.isEmpty() || text.length > 10000 || destroyed) return
+        main.post {
+            if (destroyed) return@post
+            Log.i("VoxFix", "IME_PC_TEXT chars=${text.length} shown=$shown ready=$pageReady")
+            if (shown && pageReady && web != null) { hardwareKeys.sendText(text); return@post }
+            currentInputConnection?.let { connection -> runCatching { connection.commitText(text, 1) } }
+        }
     }
 
 
@@ -752,6 +691,7 @@ open class VoxFixImeService : InputMethodService() {
      * 选完字 [VOICE_RESUME_DELAY_MS] 后自动恢复，从那个光标起算新的一句。
      */
     private fun pauseVoiceForTyping() {
+        if (voiceStarting) return
         if (localVoice || !session.accepts(ticket)) return
         for (text in voiceReveal.finals()) voicePendingCommit = DesktopVoiceRules.join(voicePendingCommit, text)
         voiceDiscardBefore = maxOf(voiceDiscardBefore, engine?.samplePosition ?: 0)
@@ -801,6 +741,7 @@ open class VoxFixImeService : InputMethodService() {
         main.removeCallbacks(resumeVoiceInput)
         voiceMuted.set(false)
         voiceTyping = false
+        voiceStarting = false
     }
 
     private fun beginVoice(local: Boolean = false) {
@@ -830,9 +771,16 @@ open class VoxFixImeService : InputMethodService() {
         main.removeCallbacks(revealVoice)
         voiceTarget = if (local) null else VoiceTextTarget(connection)
         main.removeCallbacks(resumeVoiceInput)
-        voiceTyping = !local && (candidatesShown || selectionEditingShown)
-        voiceMuted.set(voiceTyping)
-        if (voiceTyping) script("globalThis.voxfixVoiceTyping?.(true)")
+        Log.i("VoxFix", "IME_VOICE_BEGIN candidates=$candidatesShown selection=$selectionEditingShown muted=${voiceMuted.get()}")
+        // 用户明确按下语音：上一轮的打字静音不能带进来，候选框也不能让这一轮一开始就静音。
+        // 前端会在调用前收掉拼音组合与联想候选；这里再兜底清一次状态。
+        // 选区编辑框仍保留原来的静音保护——那时语音不应该往宿主正文里送字。
+        voiceStarting = true
+        candidatesShown = false
+        voiceTyping = !local && selectionEditingShown
+        val wasMuted = voiceMuted.getAndSet(voiceTyping)
+        if (voiceTyping && !wasMuted) script("globalThis.voxfixVoiceTyping?.(true)")
+        else if (!voiceTyping && wasMuted) script("globalThis.voxfixVoiceTyping?.(false)")
         voiceGeneration = inputGeneration
         val targetGeneration = voiceGeneration
         main.removeCallbacks(releaseVoice)
@@ -880,8 +828,10 @@ open class VoxFixImeService : InputMethodService() {
                     }, { level -> main.post {
                         if (session.accepts(current) && shown && inputGeneration == targetGeneration) script("globalThis.voxfixVoiceLevel?.($level)")
                     } }, { capturing.get() && session.accepts(current) }, { !session.accepts(current) || inputGeneration != targetGeneration }, { main.post {
-                        if (capturing.get() && session.accepts(current) && shown && inputGeneration == targetGeneration)
+                        if (capturing.get() && session.accepts(current) && shown && inputGeneration == targetGeneration) {
+                            voiceStarting = false
                             script("globalThis.voxfixVoiceListening?.()")
+                        }
                     } }, { capture ->
                         microphoneCapture = capture
                         if (!capturing.get()) capture?.stop()
@@ -938,7 +888,7 @@ open class VoxFixImeService : InputMethodService() {
                         streamedText = ""
                     }
                 }
-            } finally { main.post { busy = false; scheduleVoiceRelease() } }
+            } finally { main.post { voiceStarting = false; busy = false; scheduleVoiceRelease() } }
         }
     }
 
@@ -1032,7 +982,7 @@ open class VoxFixImeService : InputMethodService() {
                 action()
             } } }
         }
-        @JavascriptInterface fun ready() { main.post { if (web === owner) { currentInputEditorInfo?.let { startKeyboard(it, false) } ?: resetKeyboard(); Log.i(selTag, "page-ready anchor=$selectionLockedAnchor drag=${selectionDrag.anchor},${selectionDrag.head}"); if (selectionLockedAnchor >= 0 && selectionDrag.anchor >= 0) { script("globalThis.voxfixSelectionOrigin?.()"); reportSelection(selectionDrag.anchor, selectionDrag.head);  }; updateClipboard(); if (pinyinFailed) script("globalThis.voxfixPinyinReady?.(true)") } } }
+        @JavascriptInterface fun ready() { main.post { if (web === owner) { pageReady = true; currentInputEditorInfo?.let { startKeyboard(it, false) } ?: resetKeyboard(); Log.i(selTag, "page-ready anchor=$selectionLockedAnchor drag=${selectionDrag.anchor},${selectionDrag.head}"); if (selectionLockedAnchor >= 0 && selectionDrag.anchor >= 0) { script("globalThis.voxfixSelectionOrigin?.()"); reportSelection(selectionDrag.anchor, selectionDrag.head);  }; updateClipboard(); if (pinyinFailed) script("globalThis.voxfixPinyinReady?.(true)") } } }
         @JavascriptInterface fun pinyinReady() = pinyin != null
 
         /**
@@ -1256,16 +1206,24 @@ open class VoxFixImeService : InputMethodService() {
         } }
         @JavascriptInterface fun commit(value: String) { if (value.length <= 10000) editInput(typing = true) { commitInputText(value) } }
         @JavascriptInterface fun completeEnglish(prefix: String, word: String) {
-            if (!prefix.matches(Regex("[A-Za-z]{1,60}")) || !word.matches(Regex("[A-Za-z][A-Za-z'-]{0,59}"))) return
+            val plan = EnglishCompletion.plan(prefix, word) ?: return
             editInput(typing = true) {
                 val connection = currentInputConnection ?: return@editInput
                 if (connection.getTextBeforeCursor(prefix.length, 0)?.toString() != prefix || !connection.getSelectedText(0).isNullOrEmpty()) return@editInput
+                // 常见路径只补后缀：即使宿主在这之后换掉 InputConnection、丢掉这次提交，
+                // 已输入的前缀也还在，不会出现“点了候选整段字消失”。
+                if (plan.append.isNotEmpty()) {
+                    if (connection.commitText(plan.append, 1)) composingStart = null
+                    return@editInput
+                }
                 connection.beginBatchEdit()
                 try {
-                    connection.deleteSurroundingText(prefix.length, 0)
-                    if (connection.commitText(word, 1)) composingStart = null
-                }
-                finally { connection.endBatchEdit() }
+                    if (!connection.deleteSurroundingText(prefix.length, 0)) return@editInput
+                    if (!connection.commitText(plan.replace, 1)) {
+                        // 删除已经发生，第二次提交若被宿主拒绝，至少把前缀写回去。
+                        connection.commitText(prefix, 1)
+                    } else composingStart = null
+                } finally { connection.endBatchEdit() }
             }
         }
         @JavascriptInterface fun delete() = editInput(typing = true) {
@@ -1362,6 +1320,23 @@ open class VoxFixImeService : InputMethodService() {
             val view = web ?: return
             main.post { view.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP) }
         }
+        // 按键震动：performHapticFeedback 没有幅值参数，做不到 0-100 的无级强度，
+        // 改用 Vibrator + VibrationEffect 的 amplitude 通道（Android 8+）。
+        // 设备不支持幅值控制时退回固定幅值、只让时长随强度变化，至少保留「强弱可分」。
+        @JavascriptInterface fun vibrate(strength: Int) {
+            main.post { HapticPrefs.play(this@VoxFixImeService, strength) }
+        }
+        // 键盘每次按键都读原生配置：外壳「设置 → 按键反馈」改完立即生效，不需要重载键盘。
+        @JavascriptInterface fun vibrateDefault() {
+            if (!HapticPrefs.enabled(this@VoxFixImeService)) return
+            main.post { HapticPrefs.play(this@VoxFixImeService, HapticPrefs.strength(this@VoxFixImeService)) }
+        }
+        @JavascriptInterface fun hapticConfig(): String = JSONObject()
+            .put("enabled", HapticPrefs.enabled(this@VoxFixImeService))
+            .put("strength", HapticPrefs.strength(this@VoxFixImeService))
+            .toString()
+        @JavascriptInterface fun setHapticConfig(enabled: Boolean, strength: Int) =
+            HapticPrefs.save(this@VoxFixImeService, enabled, strength)
         // 底部无极滑轨：拖动移动光标，长按后拖动框选文字。
         // 普通光标走宿主方向键跨段落；框选保留固定锚点，右侧编辑框提供编辑操作。
         private var gestureOrigin = -1

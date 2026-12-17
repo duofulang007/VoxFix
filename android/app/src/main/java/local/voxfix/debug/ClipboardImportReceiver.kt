@@ -32,18 +32,58 @@ class ClipboardImportReceiver : BroadcastReceiver() {
         // 纯内存/SharedPreferences 写入，不需要线程池。
         if (intent.action == ACTION_PC_INFO) {
             val addrs = intent.getStringExtra("addrs").orEmpty()
-            AdbWireless.rememberPc(context, addrs)
-            android.util.Log.i("VoxFix", "PC_INFO addrs=$addrs")
+            val addrs6 = intent.getStringExtra("addrs6").orEmpty()
+            AdbWireless.rememberPc(context, addrs, addrs6)
+            android.util.Log.i("VoxFix", "PC_INFO addrs=$addrs addrs6=$addrs6")
             return
         }
-        // 心跳：电脑端每 5 秒推一次"通道还活着 + 走的是 USB 还是 Wi-Fi"。
-        // 手机只存时间戳，15 秒没心跳就当断开 —— 拔线/换网/电脑休眠都会让心跳自己停。
+        // 心跳：电脑端推来"通道还活着 + 走的是 USB 还是 Wi-Fi"。
+        // 手机存时间戳，15 秒没心跳就当断开 —— 拔线/换网/电脑休眠都会让心跳自己停。
+        // 只在「断开 → 已连接」时给一条提示，同一轮连接里的 USB/Wi-Fi 切换与无线 adb 抖动
+        // 都不重复弹（见 PcSyncStatus.shouldAnnounce）；弧柄与状态页始终显示最新连接方式。
         if (intent.action == ACTION_PC_STATE) {
-            ScreenTextPrefs.file(context).edit()
-                .putLong("pc.beat", android.os.SystemClock.elapsedRealtime())
-                .putString("pc.transport", intent.getStringExtra("transport").orEmpty())
+            val now = android.os.SystemClock.elapsedRealtime()
+            val nowWall = System.currentTimeMillis()
+            val prefs = ScreenTextPrefs.file(context)
+            val previousBeat = prefs.getLong("pc.beat", 0L)
+            val transport = intent.getStringExtra("transport").orEmpty().trim().lowercase()
+            val lastNoticeWall = prefs.getLong("pc.notice.at", 0L)
+            val announce = PcSyncStatus.shouldAnnounce(
+                now = now,
+                previousBeat = previousBeat,
+                enabled = PcSyncPrefs.enabled(context),
+                lastNoticeWall = lastNoticeWall,
+                nowWall = nowWall
+            )
+            prefs.edit()
+                .putLong("pc.beat", now)
+                .putString("pc.transport", transport)
                 .putString("pc.clip", intent.getStringExtra("clip").orEmpty())
+                .apply {
+                    if (announce) putLong("pc.notice.at", nowWall)
+                }
                 .apply()
+            if (announce) {
+                val label = when (transport) {
+                    "usb" -> " · USB"
+                    "wired" -> " · 有线网络"
+                    "wifi" -> " · Wi-Fi"
+                    else -> ""
+                }
+                val message = "电脑同步已连接$label"
+                android.util.Log.i("VoxFix", "PC_SYNC_CONNECTED transport=$transport")
+                if (!ScreenTextService.showPcNotice(message)) {
+                    val themed = android.view.ContextThemeWrapper(context, android.R.style.Theme_Material)
+                    android.widget.Toast.makeText(themed, message, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+            return
+        }
+        // 投屏服务端（scrcpy 补丁）把电脑输入法组好的整段文字直推进来：不碰剪贴板，
+        // 由当前输入法在聚焦的输入框里上屏，因此不会污染手机/电脑的剪贴板历史。
+        if (intent.action == ACTION_INPUT_TEXT) {
+            val text = intent.getStringExtra("text").orEmpty()
+            if (text.isNotEmpty()) VoxFixImeService.injectText(text)
             return
         }
         val pending = goAsync()
@@ -131,6 +171,8 @@ class ClipboardImportReceiver : BroadcastReceiver() {
         const val ACTION_IMAGE = "local.voxfix.debug.IMPORT_IMAGE"
         const val ACTION_PC_INFO = "local.voxfix.debug.PC_INFO"
         const val ACTION_PC_STATE = "local.voxfix.debug.PC_STATE"
+        /** 投屏服务端直推整段文字（不走剪贴板），见 docs/scrcpy中文输入补丁-2026-11-21.md。 */
+        const val ACTION_INPUT_TEXT = "local.voxfix.debug.INPUT_TEXT"
         /** 写入系统剪贴板时的描述标签，前端「电脑」标签的判据。 */
         const val PC_CLIP_LABEL = "VoxFix · 电脑"
         /** ScreenshotStore 里电脑来源图片的 source 标记。 */

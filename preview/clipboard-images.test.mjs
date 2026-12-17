@@ -129,6 +129,27 @@ try{
   assert.match(await page.locator('.empty-state').textContent(),/读取失败/);
   await page.evaluate(()=>{imageRows=[];VoxFixIme.screenshotList=()=>JSON.stringify({items:imageRows});voxfixOpenImages();});
   assert(await action('image-manage').isDisabled(),'Empty lists do not enter selection');
+  // 图片网格：两列大缩略图、宽松间距，不能挤成三列小方块。
+  await page.evaluate(()=>{imageRows=[{id:'a1'.repeat(16),width:200,height:100},{id:'b2'.repeat(16),width:200,height:100},{id:'c3'.repeat(16),width:200,height:100}];VoxFixIme.screenshotList=()=>JSON.stringify({items:imageRows});voxfixOpenImages();});
+  for(const width of [320,360,393,411]){
+    await page.setViewportSize({width,height:351});
+    const grid=await page.evaluate(()=>{
+      const el=document.querySelector('.clip-image-grid');
+      const tiles=[...document.querySelectorAll('.clip-image-tile')].map(node=>node.getBoundingClientRect());
+      const img=document.querySelector('.clip-image-card img').getBoundingClientRect();
+      const style=getComputedStyle(el);
+      return {tiles:tiles.map(r=>({x:r.x,y:r.y,w:r.width,h:r.height})),img:{w:img.width,h:img.height},columns:style.gridTemplateColumns.split(' ').length,gap:parseFloat(style.columnGap),scrollH:el.scrollHeight,clientH:el.clientHeight};
+    });
+    assert.equal(grid.columns,2,'图片网格固定两列');
+    assert(grid.gap>=8,'图片网格间距不能过密');
+    assert(Math.abs(grid.tiles[0].y-grid.tiles[1].y)<1&&Math.abs(grid.tiles[0].x-grid.tiles[1].x)>grid.tiles[0].w*.8,'前两张并排');
+    assert(grid.tiles[2].y>grid.tiles[0].y,'第三张换到下一行');
+    assert(grid.tiles[0].w>width*.38,'每张缩略图要占近半宽');
+    assert(grid.tiles.every(t=>t.h>=140),'每个图片块必须保住缩略图高度，不能被网格压扁: '+JSON.stringify(grid.tiles));
+    assert(grid.img.h>=120&&grid.img.w>110,'缩略图不能过小到看不清');
+    assert(grid.scrollH>grid.clientH,'多行图片必须正常滚动而不是压进一屏');
+  }
+  await page.setViewportSize({width:393,height:351});
   // 来源角标只标「电脑」：编辑过的记录（kind=project）也必须保留来源，不能被"可编辑"之类顶掉。
   // 每条记录都能点编辑，标"可编辑"没有区分度，还会盖掉真正有用的来源信息。
   await page.evaluate(()=>{

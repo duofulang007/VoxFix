@@ -73,6 +73,21 @@ export function associationCandidates(context,limit=30){
 }
 export function pinyinConsumed(input,word){pinyinCandidates(input);return pinyinCache?.query===input.toLowerCase()?pinyinCache.consumed?.get(word)??input.length:input.length;}
 export function hasPinyinMatch(input){pinyinCandidates(input);return pinyinCache?.query===input.toLowerCase()&&Boolean(pinyinCache.matched);}
+// 智能纠错：讯飞的模糊音（zh/z、ch/c、sh/s 与 ang/an 等韵母）。
+// 用有限变体 + 词典精确码查询，避免为 42 万词额外建一张模糊索引（WebView 内存敏感）。
+const FUZZY_PAIRS=[['zh','z'],['ch','c'],['sh','s'],['ang','an'],['eng','en'],['ing','in'],['iang','ian'],['uang','uan']];
+function fuzzyVariants(raw){
+  const out=new Set([raw]);
+  for(const [long,short] of FUZZY_PAIRS){
+    for(const base of [...out]){
+      if(out.size>=12)break;
+      if(base.includes(long))out.add(base.replaceAll(long,short));
+      if(base.includes(short))out.add(base.replaceAll(short,long));
+    }
+  }
+  out.delete(raw);
+  return [...out].slice(0,12);
+}
 function lowerBound(value){let left=0,right=keys.length;while(left<right){const middle=(left+right)>>1;if(keys[middle]<value)left=middle+1;else right=middle;}return left;}
 function mixedMatch(parts,raw){
   let positions=new Set([0]);
@@ -191,17 +206,110 @@ export function learnedAssociations(context,records,limit=240){
   }
   return words;
 }
+// 九键数字串 → 拼音串的「完整音节」切分。返回该拼音串数字码是否恰好停在音节边界上：
+// 输入 64426 对 ni|hao 是完整边界；输入 644 对 ni|hao 停在 hao 中间，不算。
+function nineComplete(parts,raw){
+  let code='';
+  for(const part of parts){
+    code+=toNine(part);
+    if(code===raw)return true;
+    if(!raw.startsWith(code))return false;
+  }
+  return false;
+}
+// 在按数字码排序的 nineKeys 上二分，取出数字码完全相等的词条（不做前缀扩散）。
+function nineExactRows(raw,extras=[]){
+  if(!nineKeys)nineKeys=keys.map(key=>[toNine(key),key]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+  let left=0,right=nineKeys.length;
+  while(left<right){const middle=(left+right)>>1;if(nineKeys[middle][0]<raw)left=middle+1;else right=middle;}
+  const rows=[];
+  for(let i=left;i<nineKeys.length&&nineKeys[i][0]===raw;i++)rows.push(...(dictionary[nineKeys[i][1]]||[]));
+  for(const row of extras)if(toNine(row[2].join(''))===raw)rows.push(row);
+  return rows;
+}
+// 九键整句：把数字串切成若干「完整拼音串」的数字段，逐段取词组合。
+// 旧实现只在一棵词的前缀里找，输入超过词库单词长度就直接空 → 界面只好把原始数字上屏，
+// 用户看到的就是「九键打着打着一长串数字」。分段 DP 保证长串仍出中文候选。
+function nineComposed(raw,extras,limit=1){
+  if(raw.length<4)return [];
+  const best=new Array(raw.length+1).fill(null);best[0]={text:'',score:0};
+  for(let start=0;start<raw.length;start++){
+    if(!best[start])continue;
+    for(let end=start+1;end<=raw.length&&end-start<=24;end++){
+      const rows=nineExactRows(raw.slice(start,end),extras);
+      if(!rows.length)continue;
+      // 段内先按词频取前 4：dictionary[code] 是插库顺序，直接 slice 会拼出「米干你感念」这类生僻组合。
+      rows.sort((a,b)=>b[1]-a[1]);
+      for(const [word,freq] of rows.slice(0,4)){
+        // -8 是切段惩罚：同样字数下优先少切几刀（「你好」胜过「你」+「好」）。
+        const score=best[start].score+word.length*2+Math.log10(freq+1)-8;
+        if(!best[end]||score>best[end].score)best[end]={text:best[start].text+word,score};
+      }
+    }
+  }
+  const text=best[raw.length]?.text;
+  return text?[[text,0]].slice(0,limit):[];
+}
+// 短码时单字优先（按 2 首选「啊/把」，不能被长短语抢走）；长码交给词频与词长。
+function nineRank(raw){
+  return (a,b)=>{
+    if(raw.length<=2){const x=a[0].length===1?0:1,y=b[0].length===1?0:1;if(x!==y)return x-y;}
+    return b[1]-a[1]||a[0].length-b[0].length||a[0].localeCompare(b[0]);
+  };
+}
 export function nineCandidates(input,limit=240){
   const raw=input.replace(/'/g,'');if(!/^[2-9]{1,60}$/.test(raw))return [];
   if(nineCache?.raw===raw&&nineCache.limit>=limit)return nineCache.words.slice(0,limit);
   if(!nineKeys)nineKeys=keys.map(key=>[toNine(key),key]).sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
   let left=0,right=nineKeys.length;while(left<right){const middle=(left+right)>>1;if(nineKeys[middle][0]<raw)left=middle+1;else right=middle;}
-  const exact=[],prefix=[];
-  for(let i=left;i<nineKeys.length&&nineKeys[i][0].startsWith(raw);i++)(nineKeys[i][0]===raw?exact:prefix).push(...dictionary[nineKeys[i][1]]);
-  for(const row of extraRows()){const code=toNine(row[2].join(''));if(code===raw)exact.unshift(row);else if(code.startsWith(raw))prefix.unshift(row);}
-  exact.sort((a,b)=>b[1]-a[1]);prefix.sort((a,b)=>b[1]-a[1]);
-  const words=unique([...exact,...prefix]).slice(0,limit);nineCache={raw,limit,words};return [...words];
+  const exact=[],complete=[],partial=[],extras=extraRows();
+  for(let i=left;i<nineKeys.length&&nineKeys[i][0].startsWith(raw);i++){
+    const rows=dictionary[nineKeys[i][1]];
+    if(!rows)continue;
+    const bucket=nineKeys[i][0]===raw?exact:null;
+    for(const row of rows)(bucket||(nineComplete(row[2],raw)?complete:partial)).push(row);
+  }
+  for(const row of extras){
+    const code=toNine(row[2].join(''));
+    if(code===raw)exact.unshift(row);
+    else if(code.startsWith(raw))(nineComplete(row[2],raw)?complete:partial).unshift(row);
+  }
+  const rank=nineRank(raw);
+  exact.sort(rank);complete.sort(rank);partial.sort(rank);
+  let words=unique([...exact,...nineComposed(raw,extras),...complete,...partial]).slice(0,limit);
+  // 末位多按/按错纠错：本串无候选时回退一位再查（644 → 64 → 「你」），
+  // 只在短码做一级回退，避免长串逐位递归拖慢输入。
+  if(!exact.length&&!words.length&&raw.length>=2&&raw.length<=6)words=nineCandidates(raw.slice(0,-1),limit);
+  nineCache={raw,limit,words};return [...words];
 }
+// 九键「拼音联动」：把数字串还原成所有可行的拼音组合（完整音节切分），
+// 供候选面板左列展示；点击后输入码转成该拼音，候选改用拼音引擎。
+export function ninePinyinOptions(digits,limit=4){
+  const raw=String(digits).replace(/'/g,'');if(!/^[2-9]{1,14}$/.test(raw))return [];
+  const out=new Map();
+  // 音节表里有 m/n/hm/ng 这类拟声项，会让 64426 变成 "mi ga n"；按长度从长到短先切出 hao，
+  // 再排除这四个不参与九键联动的拟声音节。
+  const ordered=syllables.filter(item=>!['m','n','hm','ng'].includes(item)).sort((a,b)=>b.length-a.length);
+  const walk=(position,parts)=>{
+    if(out.size>=200)return;
+    if(position===raw.length){const code=parts.join('');if(!out.has(code))out.set(code,parts.join(' '));return;}
+    for(const syllable of ordered){
+      const code=toNine(syllable);
+      if(!raw.startsWith(code,position))continue;
+      walk(position+code.length,[...parts,syllable]);
+      if(out.size>=200)return;
+    }
+  };
+  walk(0,[]);
+  // 同一串可能有多条切分（mi|ga|n 与 mi|gan），按 code 去重后按词频取前几项，
+  // 否则只会留下遍历顺序靠前的 m 系组合，把 nihao 挤掉。
+  const score=code=>Math.max(0,...(dictionary[code]||[]).map(item=>item[1]));
+  // 只保留词库里真的能查到的拼音组合：miganmigan 这类切分点进去会是空候选，
+  // 宁可这一列留白，也不要把用户带到一个没有字可选的死路。
+  return [...out].map(([code,label])=>({code,label})).filter(item=>score(item.code)>0)
+    .sort((a,b)=>score(b.code)-score(a.code)||a.code.length-b.code.length||a.code.localeCompare(b.code)).slice(0,limit);
+}
+
 export function pinyinCandidates(input,limit=240){
   const query=input.toLowerCase(),raw=query.replace(/'/g,'');if(!/^[a-z]{1,100}$/.test(raw))return [];
   if(pinyinCache?.query===query&&pinyinCache.limit>=limit)return pinyinCache.words.slice(0,limit);
@@ -245,6 +353,16 @@ export function pinyinCandidates(input,limit=240){
       let count=0,position=0;while(count<end){if(query[position]!=="'")count++;position++;}while(query[position]==="'")position++;
       for(const word of partial)if(!full.has(word))consumed.set(word,position);break;
     }
+  }
+  // 智能纠错：精确码没凑够时才追加模糊音变体（zongguo → 中国、senme → 什么），
+  // 永远排在精确候选之后，不抢用户本来正确的首选。
+  if(!query.includes("'")&&raw.length>=2&&words.length<limit){
+    for(const variant of fuzzyVariants(raw)){
+      const rows=(dictionary[variant]||[]).slice().sort((a,b)=>b[1]-a[1]);
+      for(const row of rows.slice(0,8))if(!words.includes(row[0])&&respectsBoundaries(row,query))words.push(row[0]);
+      if(words.length>=limit)break;
+    }
+    words=words.slice(0,limit);
   }
   const matched=[...extraExact,...exact,...initials,...mixed].some(row=>respectsBoundaries(row,query));
   pinyinCache={query,limit,words,consumed,matched};return [...words];

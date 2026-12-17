@@ -1,7 +1,10 @@
 export const toolbarItems = [
   ['menu', '功能菜单'], ['layouts', '键盘选择'], ['night', '夜间模式'],
-  ['clipboard', '剪贴板'], ['emoji', '表情'], ['hide', '收起键盘'],
+  ['clipboard', '剪贴板'], ['hide', '收起键盘'],
 ];
+// 已从快捷栏移除的入口：旧本机配置或备份里还带着它，读取时静默丢弃，
+// 否则 settingsFrom 会整份判为无效，恢复时连接线板/夜间等一起丢。
+export const retiredToolbarIds = Object.freeze(['emoji']);
 export const keyboardGeometry = Object.freeze({height:351,fontSize:22,gap:4,radius:7,background:'#edeff2',candidateCount:3});
 // 66px 的整块触感区域两侧各留 8px，阻尼只能在安全边界内发生。
 export function cursorFeedbackPosition(width, x) {
@@ -55,6 +58,10 @@ export const defaults = {
   toolbar: toolbarItems.map(([id]) => id), footerSwitcher: true,
   comma: '，', period: '。', voiceText: '你好。', rememberInput: true, phrasePacks: [],
   clipboardHistory: true, clipboardCandidate: false, clipboardMatch: true, customToolbar: [],
+  // 按键触感：官方按键有马达反馈，强度由系统设置决定；这里给独立开关与 0-100 无级强度。
+  hapticEnabled: true, hapticStrength: 55,
+  // 智能联想：上屏后按上下文给接续词；可关，关闭时不影响拼音候选。
+  smartAssociation: true,
 };
 export function settingsFrom(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('请选择有效的布局配置文件');
@@ -65,10 +72,12 @@ export function settingsFrom(value) {
   }
   // Saved/imported appearance values are obsolete; the official geometry always wins.
   if ('toolbar' in value) {
-    if (!Array.isArray(value.toolbar) || value.toolbar.some(id => !toolbarItems.some(([valid]) => valid === id) && !/^custom:[a-z0-9]{1,8}$/.test(id))) throw Error('快捷栏配置无效');
-    result.toolbar = [...new Set(value.toolbar)];
+    if (!Array.isArray(value.toolbar)) throw Error('快捷栏配置无效');
+    const kept = value.toolbar.filter(id => !retiredToolbarIds.includes(id));
+    if (kept.some(id => !toolbarItems.some(([valid]) => valid === id) && !/^custom:[a-z0-9]{1,8}$/.test(id))) throw Error('快捷栏配置无效');
+    result.toolbar = [...new Set(kept)];
   }
-  for (const key of ['footerSwitcher', 'clipboardHistory', 'clipboardCandidate', 'clipboardMatch']) {
+  for (const key of ['footerSwitcher', 'clipboardHistory', 'clipboardCandidate', 'clipboardMatch', 'hapticEnabled', 'smartAssociation']) {
     if (key in value && typeof value[key] !== 'boolean') throw Error('底部入口配置无效');
     if (key in value) result[key] = value[key];
   }
@@ -84,6 +93,10 @@ export function settingsFrom(value) {
       if(row.id===undefined&&!result.toolbar.includes(id))result.toolbar.push(id);
       return {id,label:row.label,text:row.text};
     });
+  }
+  if ('hapticStrength' in value) {
+    if (!Number.isInteger(value.hapticStrength) || value.hapticStrength < 0 || value.hapticStrength > 100) throw Error('震动强度无效');
+    result.hapticStrength = value.hapticStrength;
   }
   for (const key of ['comma', 'period', 'voiceText']) {
     if (key in value) {

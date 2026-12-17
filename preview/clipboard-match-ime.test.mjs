@@ -251,6 +251,20 @@ try{
   await page.locator('[data-action="letter"][data-value="J"]').click();assert(await page.evaluate(()=>testReference===document.querySelector('.clipboard-slot')));assert(await page.locator('.clipboard-reference').isVisible());
   await page.emulateMedia({reducedMotion:'reduce'});assert(await page.locator('.clipboard-slot').evaluate(n=>getComputedStyle(n).transform==='none'));assert.equal(await page.locator('.candidate-insertion').count(),0);
  });
+ await check('touch swipe from the clipboard overlay scrolls candidates and a tap still opens results',async ctx=>{
+  const {page}=ctx;await matching(ctx);
+  const row=page.locator('.candidate-visible'),slot=await page.locator('.clipboard-slot').boundingBox(),initial=await row.evaluate(n=>n.scrollLeft),cdp=await page.context().newCDPSession(page);
+  const x=slot.x+slot.width/2,y=slot.y+slot.height/2;
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
+  for(let i=1;i<=8;i++){await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x-160*i/8,y}]});await page.waitForTimeout(16);}
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await page.waitForTimeout(100);
+  assert(await row.evaluate(n=>n.scrollLeft)>initial+40,'Swiping from the overlay must scroll the candidate row');
+  assert.equal(await page.locator('.clipboard-results').count(),0,'A swipe must not open the result list');
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await page.waitForTimeout(210);
+  assert.equal(await page.locator('.clipboard-results').count(),1,'A tap on the overlay must still open results');
+  await cdp.detach();
+ });
  await check('old custom positions are ignored without changing clipboard history',async ctx=>{
   const {page,type}=ctx;await matching(ctx);const history=await page.evaluate(()=>localStorage.getItem('voxfix-snippets-v1'));
   await page.evaluate(()=>localStorage.setItem('voxfix-keyboard-v1',JSON.stringify({layout:'26',language:'zh',night:false,clipboardSlot:5})));await page.reload();await ctx.ready();await type('mtxw');await page.waitForTimeout(330);

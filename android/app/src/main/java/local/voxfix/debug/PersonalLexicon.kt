@@ -123,7 +123,7 @@ internal class PersonalLexicon(context: Context, name: String = "personal-lexico
                     if (weight < 0 || !word.matches(Regex("[\\u3400-\\u9fff]{1,16}")) ||
                         !code.matches(Regex("[a-z]{1,6}( [a-z]{1,6}){0,15}")) || code.split(' ').size != word.length || code.replace(" ", "").length > 60) continue
                     batch.put(JSONObject().put("key", "p:" + code.replace(" ", "")).put("word", word)
-                        .put("code", code).put("hits", if (seed) 2 else weight.coerceIn(2, 1000000)))
+                        .put("code", code).put("hits", if (seed) 1 else weight.coerceIn(2, 1000000)))
                 }
                 merge(batch, false)
             }
@@ -137,6 +137,31 @@ internal class PersonalLexicon(context: Context, name: String = "personal-lexico
         }
         // Deletion is separate and requires both migrations plus a healthy active database.
         File(root, "rime-user/lexicon-migrated").writeText("1")
+    }
+
+    /**
+     * 旧版本的种子词一律按 2 次记录，前端会把它当成「用户学过」并提到候选最前，
+     * 结果斤/瑾/晋这类个人字把进/金/近 等常用字挤下去。这里只把仍是种子原值 2 的
+     * 条目降回 1：真正被用户选过的条目至少是 3，学习和排序都不受影响。
+     */
+    @Synchronized fun normalizeSeedHits() {
+        if (metadata("seed-hits-v1") != null) return
+        val seedText = metadata("personal-dictionary") ?: return
+        val pairs = mutableListOf<Pair<String, String>>()
+        for (line in seedText.lineSequence()) {
+            if (line.startsWith("#") || !line.contains('\t')) continue
+            val parts = line.split('\t')
+            val word = parts[0]
+            val code = parts.getOrNull(1)?.trim().orEmpty()
+            if (word.isEmpty() || code.isEmpty()) continue
+            pairs.add(("p:" + code.replace(" ", "")) to word)
+        }
+        transaction {
+            for ((key, word) in pairs) {
+                writableDatabase.execSQL("UPDATE entries SET hits=1 WHERE key=? AND word=? AND hits=2", arrayOf(key, word))
+            }
+            putMetadata("seed-hits-v1", "done")
+        }
     }
     fun exportBackup(): String {
         val db = readableDatabase; db.beginTransaction()

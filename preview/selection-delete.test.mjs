@@ -198,16 +198,52 @@ try{
   assert.equal(afterCaret.length,caretText.length-1,'无选区时删除光标前一字');
   assert.equal(afterCaret,caretText.slice(0,caret-1)+caretText.slice(caret),'删掉的是光标前那一字');
   assert.equal(await page.locator('.selection-editor').count(),1,'无选区删除后面板仍打开');
-  // 拼音组合中的删除：面板入口与主键盘入口共用 deleteText，组合里同样是删掉最后一个字母。
+  // 拼音组合中：删除键只删最后一个拼音字母，不清空整段组合；删空后才收起候选栏并回到快捷工具栏。
   await page.reload();await page.waitForFunction(()=>document.querySelector('.keyboard-footer .cursor-zone'));
-  await page.locator('#editor').evaluate(node=>{node.value='';node.setSelectionRange(0,0);node.dispatchEvent(new Event('input'));});
+  await page.locator('#editor').evaluate(node=>{node.value='前';node.setSelectionRange(1,1);node.dispatchEvent(new Event('input'));});
   for(const letter of ['N','I'])await page.locator(`#keyboard [data-action="letter"][data-value="${letter}"]`).click();
   await page.waitForTimeout(80);
-  assert.equal(await page.locator('#editor').inputValue(),'ni','拼音组合已开始');
+  assert.equal(await page.locator('#editor').inputValue(),'前ni','拼音组合已开始');
+  assert.equal(await page.locator('.candidate-bar').count(),1,'候选栏已出现');
   assert.equal(await page.locator('#keyboard [data-action="delete"]').count(),1,'面板未打开时只剩主键盘删除键');
   await page.locator('#keyboard [data-action="delete"]').click();
   await page.waitForTimeout(80);
-  assert.equal(await page.locator('#editor').inputValue(),'n','组合中删除删掉组合里最后一个字母');
+  assert.equal(await page.locator('#editor').inputValue(),'前n','组合中删除只删最后一个拼音字母，保留已上屏文字与剩余拼音');
+  assert.equal(await page.locator('.candidate-bar').count(),1,'剩余拼音仍显示候选栏');
+  await page.locator('#keyboard [data-action="delete"]').click();
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('#editor').inputValue(),'前','拼音删空后保留已输入文字');
+  assert.equal(await page.locator('.candidate-bar').count(),0,'拼音删空后候选栏收起');
+  assert.equal(await page.locator('#keyboard .toolbar').count(),1,'回到快捷工具栏');
+  // 按住删除跨过拼音边界即停：一次按住只清拼音，不继续删已上屏正文；再次按才删正文。
+  await page.locator('#editor').evaluate(node=>{const el=node;el.focus();el.setSelectionRange(el.value.length,el.value.length);});
+  for(const letter of ['N','I','H','A','O'])await page.locator(`#keyboard [data-action="letter"][data-value="${letter}"]`).click();
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('#editor').inputValue(),'前nihao','多字母拼音组合已开始');
+  const deleteKey=await page.locator('#keyboard [data-action="delete"]').boundingBox();
+  await page.mouse.move(deleteKey.x+deleteKey.width/2,deleteKey.y+deleteKey.height/2);
+  await page.mouse.down();await page.waitForTimeout(900);await page.mouse.up();await page.waitForTimeout(80);
+  assert.equal(await page.locator('#editor').inputValue(),'前','按住删除清空拼音后停在边界，不越界删已上屏文字');
+  assert.equal(await page.locator('.candidate-bar').count(),0,'按住清空拼音后候选栏收起');
+  await page.locator('#keyboard [data-action="delete"]').click();
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('#editor').inputValue(),'','边界之后再次删除才删正文');
+  await page.locator('#editor').evaluate(node=>{node.value='前';node.setSelectionRange(1,1);node.dispatchEvent(new Event('input'));});
+  // 提交后的联想候选：第一次删除只收联想栏并保留正文，第二次删除才删文字。
+  for(const letter of ['N','I'])await page.locator(`#keyboard [data-action="letter"][data-value="${letter}"]`).click();
+  await page.locator('#keyboard [data-action="candidate"]').first().click();
+  await page.waitForTimeout(80);
+  const committed=await page.locator('#editor').inputValue();
+  assert(committed.startsWith('前')&&committed.length>1,'已提交候选');
+  assert(await page.locator('[data-action="association-candidate"]').count(),'联想候选栏出现');
+  await page.locator('#keyboard [data-action="delete"]').click();
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('#editor').inputValue(),committed,'联想候选栏显示时删除不得改动正文');
+  assert.equal(await page.locator('[data-action="association-candidate"]').count(),0,'联想候选栏收起');
+  assert.equal(await page.locator('#keyboard .toolbar').count(),1,'恢复快捷工具栏');
+  await page.locator('#keyboard [data-action="delete"]').click();
+  await page.waitForTimeout(80);
+  assert.equal(await page.locator('#editor').inputValue(),'前','候选栏已收起后删除才删光标前一字');
   assert.deepEqual(errors,[]);
   console.log('PASS: 面板删除钮点按/长按连删、四类停止+收起停止、面板保持打开、计数与禁用态同步、面板操作不重建键位、图标居中不裁切、页头与 26 键几何不变、原生宿主/共享编辑框/网页宿主一致、主键盘删除入口一致');
 }finally{await browser.close();await new Promise(r=>server.close(r));}

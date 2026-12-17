@@ -183,11 +183,12 @@
 .clip-list>button{position:relative;background:var(--key-bg);border-radius:8px;padding:10px 12px;font-size:14px;line-height:1.45;min-height:44px}
 .clip-list .empty-state{padding-top:0;margin:auto;font-size:13px;color:var(--muted)}
 .clip-header.image-header{grid-template-columns:42px minmax(0,1fr) 42px}
-.clip-image-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-content:start}
-.clip-image-tile{position:relative;min-width:0;border-radius:8px;background:var(--key-bg);border:1.5px solid transparent;overflow:hidden}
+/* 图片页：两列大缩略图 + 宽松间距，保证每张图都能看清；文本列表仍沿用 .clip-list 的紧凑排布。 */
+.clip-image-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:143px;align-content:start;gap:8px;padding:8px 10px 10px}
+.clip-image-tile{position:relative;min-width:0;height:143px;border-radius:10px;background:var(--key-bg);border:1.5px solid transparent;overflow:hidden}
 .clip-image-tile.picked{border-color:var(--accent);background:var(--accent-soft)}
-.clip-image-card{display:block;width:100%;padding:5px;min-width:0;text-align:center;border-radius:6px;user-select:none;-webkit-touch-callout:none;touch-action:pan-y}
-.clip-image-card img{display:block;width:100%;height:88px;object-fit:contain;border-radius:5px}
+.clip-image-card{display:block;width:100%;padding:6px;min-width:0;text-align:center;border-radius:8px;user-select:none;-webkit-touch-callout:none;touch-action:pan-y}
+.clip-image-card img{display:block;width:100%;height:128px;object-fit:contain;border-radius:6px}
 /* 「电脑」来源标记：图片块与文本条目统一的左上角小斜角（容器 position:relative + overflow:hidden 裁边），只做小标记不遮挡内容 */
 .clip-source-ribbon{position:absolute;left:-19px;top:1px;width:56px;transform:rotate(-45deg);z-index:1;margin-left:0;background:var(--accent);color:#fff;font-size:8px;line-height:1.5;padding:0;text-align:center;pointer-events:none;white-space:nowrap}
 .image-pick{position:absolute;right:7px;top:7px;width:21px;height:21px;border:1.5px solid var(--muted);border-radius:50%;background:var(--key-bg);color:white;display:grid;place-items:center}
@@ -405,3 +406,10 @@
    拖动中才切 inline-block 承载 transform；换行由 nowrap 合并为空格，原文存储不变。 */
 .clip-list .clip-row-text{display:inline}
 .clip-list .clip-scrolling .clip-row-text{display:inline-block;will-change:transform}
+
+/* 震动强度：无级滑杆不能套用开关的 40×24 胶囊，恢复系统原生 range 外观。 */
+.settings-row.haptic-strength-row{flex-wrap:wrap;padding-bottom:8px}
+.settings-row input[type="range"]{appearance:auto;-webkit-appearance:auto;flex:1 1 100%;width:100%;height:32px;border-radius:0;background:transparent;cursor:pointer}
+.settings-row input[type="range"]:before{content:none}
+.settings-row input[type="range"]:checked{background:transparent}
+.haptic-value{font-size:13px;color:#4385b8;font-variant-numeric:tabular-nums;min-width:28px;text-align:right}

@@ -30,12 +30,14 @@ try{
     assert.equal(result.height,351);assert.equal(Math.round(result.keyHeight*100)/100,51.75);assert.equal(result.font,'22px');assert.equal(result.radius,'7px');assert.equal(result.gap,'4px');assert.equal(result.bg,'rgb(237, 239, 242)');
     for(const [key,value] of Object.entries(keyboardGeometry))assert.equal(result.stored[key],value);
     assert.equal(result.stored.rememberInput,true);assert.equal(result.stored.clipboardHistory,false);
-    assert.equal(await page.locator('input[type="range"],input[type="color"]').count(),0);
+    // 键盘尺寸/颜色不能有可调项；震动强度是用户明确要的无级滑杆，单独放行。
+    assert.equal(await page.locator('input[type="range"]:not([data-haptic-strength]),input[type="color"]').count(),0);
     if(native){
       assert((await page.evaluate(()=>calls)).some(c=>c[0]==='resize'&&c[1]===351));
       await page.locator('[data-action="menu"]').click();await page.locator('[data-action="custom"]').click();
-      assert.equal(await page.locator('dialog[open] input[type="range"],dialog[open] input[type="color"]').count(),0);
-      assert.equal(await page.locator('dialog[open] input[type="checkbox"]').count(),2);
+      assert.equal(await page.locator('dialog[open] input[type="range"]:not([data-haptic-strength]),dialog[open] input[type="color"]').count(),0);
+      assert.deepEqual((await page.locator('dialog[open] input[type="checkbox"]').evaluateAll(nodes=>nodes.map(n=>n.dataset.setting))).sort(),
+        ['clipboardHistory','clipboardMatch','hapticEnabled','smartAssociation']);
       for(const width of [320,393,411]){
         await page.setViewportSize({width,height:550});
         await page.locator('#custom-panel').evaluate(e=>e.scrollTop=e.scrollHeight);

@@ -27,6 +27,8 @@
         <details class="coverage"><summary>本版功能范围</summary><p>26 键中英文与 9 键拼音、数字、符号、表情、键盘选择、夜间模式；原生 librime 拼音与长期个人词库；离线语音（流式上屏 + 二遍整理 + 独立标点）；滑轨锁定与选字编辑框；剪贴板拆词、引用与全历史检索；拼音个性化学习。</p><p>不含手写、安卓端本地润色与词库尺寸自定义。</p></details>
       </section>
       <section id="custom-panel" hidden>
+        <h2>按键反馈</h2><div id="haptic-settings"></div>
+        <h2>输入</h2><div id="input-settings"></div>
         <h2>剪贴板</h2><div id="clipboard-toggles"></div>
         <h2>个人词库</h2><button id="personal-lexicon">个人词库与迁移</button><div id="lexicon-actions" class="config-actions" hidden><button id="lexicon-backup">导出完整备份</button><button id="lexicon-text">导出通用词库</button><button id="lexicon-import">合并导入词库</button><input id="lexicon-file" type="file" accept=".json,.tsv,.txt" hidden><p class="note">默认在本机长期保存。通用文本只含读音明确的词条，完整备份保留全部记录。</p></div>
         <div class="config-actions"><button id="export">导出功能设置</button><button id="import">导入功能设置</button><input type="file" id="config-file" accept=".json,application/json" hidden><button id="reset">恢复默认功能设置</button></div>

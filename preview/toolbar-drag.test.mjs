@@ -54,7 +54,11 @@ async function check(name,run){
 try{
   await check('长按图标直接拖动换位：全程不出现提示行，松手落位并落盘',async({page,send,order,center,layout,dragClasses,HOLD_MS})=>{
     const base=await order();
-    assert.deepEqual(base,['menu','layouts','night','clipboard','emoji','hide'],'默认工具栏顺序不对：'+base.join(','));
+    assert.deepEqual(base,['menu','layouts','night','clipboard','hide'],'默认工具栏顺序不对：'+base.join(','));
+    const widths=await page.evaluate(()=>[...document.querySelectorAll('#keyboard .toolbar [data-action]')].map(node=>node.getBoundingClientRect().width));
+    assert.equal(widths.length,5,'快捷工具栏应为 5 个等宽入口');
+    assert(Math.max(...widths)-Math.min(...widths)<1,'快捷工具栏占位应平均：'+widths.join(','));
+    assert.equal(await page.locator('#keyboard .toolbar [data-action="emoji"]').count(),0,'表情图标已从快捷栏移除');
     const before=await layout();
     const night=await center('night'),menu=await center('menu');
     await send('touchStart',night.x,night.y);
@@ -68,13 +72,13 @@ try{
     assert.deepEqual(hover.targets,['menu'],'落位目标应高亮为 menu，实得 '+hover.targets.join(','));
     assert.equal(hover.extraRows,0,'拖动中不得出现提示行');
     await send('touchEnd',menu.x,menu.y);await page.waitForTimeout(80);
-    assert.deepEqual(await order(),['night','menu','layouts','clipboard','emoji','hide'],'松手后顺序不对');
+    assert.deepEqual(await order(),['night','menu','layouts','clipboard','hide'],'松手后顺序不对');
     assert.deepEqual(await dragClasses(),{lifted:[],targets:[],removes:[],extraRows:0},'松手后不得残留拖动状态');
     assert.deepEqual(await layout(),before,'落位后布局应回到原样');
     // 落盘：刷新页面顺序还在。
     await page.reload();
     await page.waitForFunction(()=>typeof voxfixReset==='function'&&document.querySelector('#keyboard .toolbar [data-action="menu"]'));
-    assert.deepEqual(await order(),['night','menu','layouts','clipboard','emoji','hide'],'顺序没有持久化');
+    assert.deepEqual(await order(),['night','menu','layouts','clipboard','hide'],'顺序没有持久化');
     await page.evaluate(()=>voxfixReset());
   });
   await check('轻点仍触发原功能；长按不动既不换位也不触发',async({page,send,order,center,HOLD_MS})=>{

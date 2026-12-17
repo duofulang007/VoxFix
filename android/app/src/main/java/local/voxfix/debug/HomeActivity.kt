@@ -12,6 +12,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import local.voxfix.debug.ui.ArcPreview
@@ -741,6 +742,18 @@ class HomeActivity : Activity() {
         ).apply { leftMargin = dp(65); rightMargin = dp(18); bottomMargin = dp(14) })
         col.addView(mods)
 
+        // 键盘触感：与键盘内「功能菜单 → 键盘设置 → 按键反馈」共用同一份原生配置。
+        col.addView(VoxFixUi.section(this, palette, "键盘"))
+        val haptic = VoxFixUi.card(this, palette)
+        haptic.addView(VoxFixUi.row(
+            this, palette, "按键反馈",
+            desc = "按下按键时震动 · 强度可无级调节",
+            iconRes = R.drawable.ic_vx_keyboard,
+            value = if (HapticPrefs.enabled(this)) "开 · ${HapticPrefs.strength(this)}" else "关",
+            chevron = true, divider = false
+        ) { showHapticDialog() })
+        col.addView(haptic)
+
         col.addView(VoxFixUi.section(this, palette, "权限"))
         val perm = VoxFixUi.card(this, palette)
         perm.addView(VoxFixUi.row(
@@ -774,7 +787,7 @@ class HomeActivity : Activity() {
         val device = VoxFixUi.card(this, palette)
         device.addView(VoxFixUi.row(
             this, palette, "电脑同步",
-            desc = "手机 ⇄ 电脑剪贴板 · USB 或 Wi-Fi",
+            desc = "手机 ⇄ 电脑剪贴板 · USB / 有线网络 / Wi-Fi",
             iconRes = R.drawable.ic_vx_plug,
             trailing = pcSyncPill(),
             chevron = true, divider = false
@@ -828,17 +841,88 @@ class HomeActivity : Activity() {
         return scroll
     }
 
-    /** 设置页「电脑同步」状态胶囊：关闭接收优先于连接状态，避免关了还显示「已连接」。 */
+    /** 按键反馈：开关 + 0-100 无级强度；「试听」按当前滑杆值震一次，保存后回键区即时生效。 */
+    private fun showHapticDialog() {
+        val density = resources.displayMetrics.density
+        fun px(value: Int) = (value * density).toInt()
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(px(20), px(4), px(20), px(0))
+        }
+        val switchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, px(6), 0, px(10))
+        }
+        switchRow.addView(
+            VoxFixUi.text(this, "按键震动", 15f, palette.textPrimary, medium = true),
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        val toggle = VxSwitch(this, palette, HapticPrefs.enabled(this)) { }
+        switchRow.addView(toggle, LinearLayout.LayoutParams(px(44), px(26)))
+        column.addView(switchRow)
+
+        val progressLabel = VoxFixUi.text(this, "", 12.5f, palette.textSecondary)
+        val bar = SeekBar(this).apply {
+            max = 100
+            progress = HapticPrefs.strength(this@HomeActivity)
+        }
+        fun refreshLabel() {
+            progressLabel.text = "强度 ${bar.progress} · 0 最轻，100 最强"
+        }
+        // 拖动过程中就按当前强度给反馈：只靠「松手震一次」感受不到每档的差别。
+        // 70ms 节流，避免手指快速划过时马达连续闷震；手指抬起再补一次该档位。
+        var lastTick = 0L
+        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seek: SeekBar, value: Int, fromUser: Boolean) {
+                refreshLabel()
+                if (!fromUser) return
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastTick < 70) return
+                lastTick = now
+                HapticPrefs.play(this@HomeActivity, value)
+            }
+            override fun onStartTrackingTouch(seek: SeekBar) {
+                lastTick = android.os.SystemClock.elapsedRealtime()
+                HapticPrefs.play(this@HomeActivity, seek.progress)
+            }
+            override fun onStopTrackingTouch(seek: SeekBar) {
+                HapticPrefs.play(this@HomeActivity, seek.progress)
+            }
+        })
+        column.addView(bar, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        column.addView(progressLabel)
+        refreshLabel()
+
+        // 拖动滑杆本身已按当前强度震动，不再放「试听」按钮：震动听不出来，这个词也没意义。
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("按键反馈")
+            .setView(column)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("保存", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                HapticPrefs.save(this, toggle.isChecked, bar.progress)
+                if (toggle.isChecked) HapticPrefs.play(this, bar.progress)
+                // 设置页缓存了视图，改完必须重建才会显示新的「开 · 55」。
+                cache.remove("settings")
+                dialog.dismiss()
+                showTab(3)
+            }
+        }
+        dialog.show()
+    }
+
+    /** 设置页「电脑同步」状态胶囊：与电脑同步页同一句状态，关闭接收优先于连接状态。 */
     private fun pcSyncPill(): TextView {
         val status = PcSyncPrefs.snapshot(this)
         val receiving = PcSyncPrefs.enabled(this)
         return VoxFixUi.pill(
             this, palette,
-            when {
-                !receiving -> "已关闭"
-                status.connected -> "已连接"
-                else -> "未连接"
-            },
+            status.summaryLabel(receiving),
             when {
                 !receiving -> VoxFixUi.Tone.WARNING
                 status.connected -> VoxFixUi.Tone.SUCCESS
